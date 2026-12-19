@@ -367,13 +367,20 @@ struct ContentView: View {
     
     private let service = OpenListService()
 
+    // Wi-Fi状態が未確定、未接続、またはOpenListオフライン時はクラウドへアクセスしない。
+    private var canFetchArtworkRemotely: Bool {
+        networkMonitor.isWiFiStatusKnown
+            && networkMonitor.isWiFiConnected
+            && !isOfflineMode
+    }
+
     // 現在開いているフォルダー直下にある楽曲だけをビジュアルウォールへ渡す
     private var currentFolderMusicTracks: [MusicTrack] {
         let paths = Set(files.filter(isMusicFile).map { makePath(for: $0) })
         return musicTracks.filter { track in
             guard paths.contains(track.path) else { return false }
-            // オフライン時は端末に保存済みの楽曲だけを表示する。
-            return !isOfflineMode || (track.isDownloaded && track.localFileName != nil)
+            // オフライン時や接続状態未確定時は端末保存済みの楽曲だけを表示する。
+            return canFetchArtworkRemotely || (track.isDownloaded && track.localFileName != nil)
         }
     }
 
@@ -723,7 +730,7 @@ struct ContentView: View {
             )
         }
         .fullScreenCover(isPresented: $isVisualWallPresented) {
-            VisualWallView(tracks: currentFolderMusicTracks, isOfflineMode: isOfflineMode) { track in
+            VisualWallView(tracks: currentFolderMusicTracks, isOfflineMode: !canFetchArtworkRemotely) { track in
                 appendFromVisualWall(track)
             }
         }
@@ -1381,7 +1388,7 @@ struct ContentView: View {
                                     fallbackTitle: metadata.title,
                                     size: 170,
                                     cornerRadius: 16,
-                                    allowRemote: !isOfflineMode,
+                                    allowRemote: canFetchArtworkRemotely,
                                     remoteURL: {
                                         try await service.getMusicURL(path: metadata.path)
                                     }
