@@ -27,8 +27,8 @@ private struct VisualWallRow: Identifiable {
 
 struct VisualWallView: View {
     @Environment(\.dismiss) private var dismiss
-    @Query private var musicTracks: [MusicTrack]
 
+    let tracks: [MusicTrack]
     let onSelect: (MusicTrack) -> Void
 
     @State private var mode: VisualWallMode = .normal
@@ -41,7 +41,7 @@ struct VisualWallView: View {
     private let service = OpenListService()
 
     private var sortedTracks: [MusicTrack] {
-        musicTracks.sorted {
+        tracks.sorted {
             let comparison = $0.title.localizedStandardCompare($1.title)
             if comparison == .orderedSame {
                 return $0.path.localizedStandardCompare($1.path) == .orderedAscending
@@ -56,7 +56,7 @@ struct VisualWallView: View {
             return []
         case .mostPlayed:
             return Set(
-                musicTracks
+                tracks
                     .filter { $0.playCount > 0 }
                     .sorted {
                         if $0.playCount != $1.playCount {
@@ -69,7 +69,7 @@ struct VisualWallView: View {
             )
         case .recentlyPlayed:
             return Set(
-                musicTracks
+                tracks
                     .filter { $0.lastPlayed != nil }
                     .sorted {
                         ($0.lastPlayed ?? .distantPast) > ($1.lastPlayed ?? .distantPast)
@@ -154,7 +154,7 @@ struct VisualWallView: View {
                 Text("この楽曲を再生キューの最後尾に追加します。")
             }
             .overlay {
-                if musicTracks.isEmpty {
+                if tracks.isEmpty {
                     ContentUnavailableView(
                         "楽曲がありません",
                         systemImage: "music.note",
