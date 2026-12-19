@@ -338,6 +338,7 @@ final class ArtworkCache {
             let directory = try cacheDirectory()
             let imageURL = directory.appendingPathComponent(key + ".jpg")
             let missingURL = directory.appendingPathComponent(key + ".missing")
+            let failedURL = directory.appendingPathComponent(key + ".failed")
 
             if fileManager.fileExists(atPath: imageURL.path),
                let data = try? Data(contentsOf: imageURL),
@@ -353,7 +354,12 @@ final class ArtworkCache {
                 return nil
             }
 
-            // 通信失敗は「画像なし」と区別し、10分間だけ再試行を抑制する。
+            // 通信失敗は「画像なし」と区別し、アプリ再起動後も10分間は再試行を抑制する。
+            if let attributes = try? fileManager.attributesOfItem(atPath: failedURL.path),
+               let failedAt = attributes[.modificationDate] as? Date,
+               Date().timeIntervalSince(failedAt) < failureRetryInterval {
+                return nil
+            }
             if let failedAt = recentFailures[key],
                Date().timeIntervalSince(failedAt) < failureRetryInterval {
                 return nil
@@ -379,12 +385,14 @@ final class ArtworkCache {
             guard let artworkData else {
                 // メタデータに画像が存在しないことを確認できた場合だけ記録する。
                 try Data().write(to: missingURL, options: .atomic)
+                try? fileManager.removeItem(at: failedURL)
                 recentFailures.removeValue(forKey: key)
                 return nil
             }
 
             guard let sourceImage = UIImage(data: artworkData) else {
                 recentFailures[key] = Date()
+                try? Data().write(to: failedURL, options: .atomic)
                 return nil
             }
 
@@ -395,6 +403,7 @@ final class ArtworkCache {
 
             try thumbnailData.write(to: imageURL, options: .atomic)
             try? fileManager.removeItem(at: missingURL)
+            try? fileManager.removeItem(at: failedURL)
             recentFailures.removeValue(forKey: key)
             memoryCache.setObject(thumbnail, forKey: key as NSString)
             return thumbnail
@@ -402,6 +411,10 @@ final class ArtworkCache {
             return nil
         } catch {
             recentFailures[key] = Date()
+            if let directory = try? cacheDirectory() {
+                let failedURL = directory.appendingPathComponent(key + ".failed")
+                try? Data().write(to: failedURL, options: .atomic)
+            }
             AppLogger.debug("アルバムアート取得失敗（\(track.title)）: \(error.localizedDescription)")
             return nil
         }
