@@ -253,6 +253,7 @@ struct ContentView: View {
     @Query private var playlists: [MusicPlaylist]
     @State private var statisticsPeriod: StatisticsPeriod = .all
     @State private var isPlaylistEditorPresented = false
+    @State private var isVisualWallPresented = false
     @State private var editingPlaylistID: String? = nil
     @State private var playlistNameDraft = ""
     @State private var pendingPlaylistTrackPaths: [String]? = nil
@@ -534,6 +535,14 @@ struct ContentView: View {
                 }
 
                 Button {
+                    isVisualWallPresented = true
+                } label: {
+                    Label("ビジュアルウォール", systemImage: "square.grid.2x2")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
                     startAllLibraryShuffle()
                 } label: {
                     Label("全ライブラリ・シャッフル再生", systemImage: "shuffle")
@@ -701,6 +710,12 @@ struct ContentView: View {
                     )
                 }
             )
+        }
+        .fullScreenCover(isPresented: $isVisualWallPresented) {
+            VisualWallView { track in
+                isVisualWallPresented = false
+                enqueueOrPlay(track.asOpenListFile)
+            }
         }
     }
 
