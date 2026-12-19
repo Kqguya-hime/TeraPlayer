@@ -571,12 +571,21 @@ struct ContentView: View {
     }
 
     private func beginOnlineSynchronization() {
-        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
+        guard hasSelectedStartupMode,
+              !isOfflineModeManuallySelected,
+              networkMonitor.isWiFiStatusKnown,
+              networkMonitor.isWiFiConnected else { return }
+
         Task {
             await loadFiles()
-            if !isOfflineMode && !isLoading {
-                await scanLibrary()
-            }
+
+            // 接続中にWi-Fiが切れた場合や取得に失敗した場合はスキャンしない。
+            guard networkMonitor.isWiFiStatusKnown,
+                  networkMonitor.isWiFiConnected,
+                  !isOfflineMode,
+                  !isLoading else { return }
+
+            await scanLibrary()
         }
     }
 
