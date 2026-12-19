@@ -137,12 +137,12 @@ struct VisualWallView: View {
                 }
             }
             .confirmationDialog(
-                "再生キューに追加",
+                "「\(pendingTrack?.title ?? "")」",
                 isPresented: $isAddConfirmationPresented,
                 titleVisibility: .visible
             ) {
                 if let pendingTrack {
-                    Button("「\(pendingTrack.title)」を追加") {
+                    Button("再生キューの最後尾に追加") {
                         onSelect(pendingTrack)
                         self.pendingTrack = nil
                     }
@@ -151,9 +151,7 @@ struct VisualWallView: View {
                     pendingTrack = nil
                 }
             } message: {
-                if let pendingTrack {
-                    Text(pendingTrack.title)
-                }
+                Text("この楽曲を再生キューの最後尾に追加します。")
             }
             .overlay {
                 if musicTracks.isEmpty {
