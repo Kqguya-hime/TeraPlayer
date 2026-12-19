@@ -312,10 +312,6 @@ struct TrackArtworkView: View {
 final class ArtworkCache {
     static let shared = ArtworkCache()
 
-    private enum ArtworkTimeoutError: Error {
-        case timedOut
-    }
-
     private let memoryCache = NSCache<NSString, UIImage>()
     private let fileManager = FileManager.default
     private var recentFailures: [String: Date] = [:]
@@ -424,7 +420,7 @@ final class ArtworkCache {
     // AVAssetの読み込み自体を5秒でキャンセルする。
     private func loadArtworkData(from url: URL) async throws -> Data? {
         let timeout = requestTimeout
-        try await withThrowingTaskGroup(of: Data?.self) { group in
+        return try await withThrowingTaskGroup(of: Data?.self) { group in
             group.addTask {
                 let asset = AVURLAsset(url: url)
                 return try await withTaskCancellationHandler {
@@ -442,7 +438,7 @@ final class ArtworkCache {
 
             group.addTask {
                 try await Task.sleep(nanoseconds: timeout)
-                throw ArtworkTimeoutError.timedOut
+                throw URLError(.timedOut)
             }
 
             let result = try await group.next() ?? nil
