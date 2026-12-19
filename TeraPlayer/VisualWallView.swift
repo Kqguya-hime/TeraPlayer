@@ -243,7 +243,8 @@ private struct VisualWallTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(track.title)
-        .task(id: track.path) {
+        .task(id: "\(track.path)|\(allowRemote)") {
+            isLoading = true
             artwork = await ArtworkCache.shared.image(
                 for: track,
                 allowRemote: allowRemote,
@@ -401,13 +402,14 @@ final class ArtworkCache {
             return nil
         } catch {
             recentFailures[key] = Date()
-            AppLogger.debug("アルバムアート取得失敗（\\(track.title)）: \\(error.localizedDescription)")
+            AppLogger.debug("アルバムアート取得失敗（\(track.title)）: \(error.localizedDescription)")
             return nil
         }
     }
 
     // AVAssetの読み込み自体を5秒でキャンセルする。
     private func loadArtworkData(from url: URL) async throws -> Data? {
+        let timeout = requestTimeout
         try await withThrowingTaskGroup(of: Data?.self) { group in
             group.addTask {
                 let asset = AVURLAsset(url: url)
@@ -425,7 +427,7 @@ final class ArtworkCache {
             }
 
             group.addTask {
-                try await Task.sleep(nanoseconds: self.requestTimeout)
+                try await Task.sleep(nanoseconds: timeout)
                 throw ArtworkTimeoutError.timedOut
             }
 
