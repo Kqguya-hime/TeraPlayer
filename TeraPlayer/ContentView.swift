@@ -1637,15 +1637,20 @@ struct ContentView: View {
                 }
 
                 Section {
-                    HStack {
+                    HStack(spacing: 20) {
                         Text("再生キュー（\(queue.count)曲）")
                             .font(.headline)
-                        Spacer()
+                        Spacer(minLength: 12)
                         Button("リセット", role: .destructive) {
                             isQueueResetConfirmationPresented = true
                         }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .buttonStyle(.borderless)
                         .disabled(queue.isEmpty)
+
                         EditButton()
+                            .fixedSize(horizontal: true, vertical: false)
+                            .buttonStyle(.borderless)
                     }
 
                     if queue.isEmpty {
