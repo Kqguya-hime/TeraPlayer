@@ -713,8 +713,7 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $isVisualWallPresented) {
             VisualWallView { track in
-                isVisualWallPresented = false
-                enqueueOrPlay(track.asOpenListFile)
+                appendFromVisualWall(track)
             }
         }
     }
@@ -1365,13 +1364,25 @@ struct ContentView: View {
                         }
 
                         VStack(spacing: 18) {
-                            Image(systemName: "music.note")
-                                .font(.system(size: 54))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 170)
-                                .background(appearanceTheme == "light" ? Color(red: 0.93, green: 0.89, blue: 0.82) : Color(.quaternarySystemFill))
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                            if let metadata {
+                                TrackArtworkView(
+                                    track: metadata,
+                                    fallbackTitle: metadata.title,
+                                    size: 170,
+                                    cornerRadius: 16,
+                                    remoteURL: {
+                                        try await service.getMusicURL(path: metadata.path)
+                                    }
+                                )
+                            } else {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 54))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 170)
+                                    .background(appearanceTheme == "light" ? Color(red: 0.93, green: 0.89, blue: 0.82) : Color(.quaternarySystemFill))
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                            }
 
                             VStack(spacing: 6) {
                                 Text(metadata?.title ?? (track.file.name as NSString).deletingPathExtension)
@@ -3366,6 +3377,18 @@ struct ContentView: View {
         }
 
         queue.append(contentsOf: items)
+    }
+
+    // ビジュアルウォールから選んだ曲を、再生中の曲を変えずにキュー末尾へ追加
+    private func appendFromVisualWall(_ track: MusicTrack) {
+        // 現在再生中の曲は重複追加しない
+        guard currentTrack?.path != track.path else {
+            return
+        }
+
+        // すでにキューにある場合は末尾へ移動し、重複を作らない
+        queue.removeAll { $0.path == track.path }
+        queue.append(queueItem(for: track, source: .manual))
     }
 
     // 曲を選択したときの処理
