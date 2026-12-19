@@ -278,6 +278,10 @@ struct ContentView: View {
     @State private var files: [OpenListFile] = []
     @State private var currentPath = OpenListConfiguration.rootPath
     @State private var isOfflineMode = false
+    // 起動ごとに選択し、バックグラウンド復帰では再表示しない。
+    @State private var hasSelectedStartupMode = false
+    // trueの場合、Wi-Fiの変化によるオンライン接続を禁止する。
+    @State private var isOfflineModeManuallySelected = false
     @State private var activeLibraryRequestID = UUID()
 
     // ライブラリ検索
@@ -452,7 +456,6 @@ struct ContentView: View {
         .task {
             networkMonitor.start()
             configureBackgroundDownloadCallbacks()
-            BackgroundDownloadManager.shared.restoreSession()
             configureAudioSession()
             configureNowPlaying()
             // 初回のWi-Fi状態がNetworkMonitorから届いてからライブラリを読み込む。
@@ -470,23 +473,21 @@ struct ContentView: View {
             }
         }
         .onChange(of: networkMonitor.isWiFiStatusKnown) { _, isKnown in
-            // 起動直後の初回判定。Wi-Fiがなければ通信を試さず即座にオフラインへ移行。
-            if isKnown && !networkMonitor.isWiFiConnected {
+            guard isKnown, hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
+            if networkMonitor.isWiFiConnected {
+                beginOnlineSynchronization()
+            } else {
                 activateOfflineMode()
             }
         }
         .onChange(of: networkMonitor.isWiFiConnected) { _, isConnected in
+            guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
             if isConnected {
                 AppLogger.debug("Wi-Fi接続を検知：ライブラリ再接続と自動同期を開始")
-                Task {
-                    await loadFiles()
-                    if !isOfflineMode {
-                        await scanLibrary()
-                    }
-                }
+                beginOnlineSynchronization()
                 retryInterruptedDownloadsIfNeeded()
             } else if networkMonitor.isWiFiStatusKnown {
-                // 通信中にWi-Fiが切れた場合も、待たずに保存済みライブラリへ切り替える。
+                // オンライン利用中にWi-Fiが切れた場合は保存済みライブラリへ切り替える。
                 activateOfflineMode()
             }
         }
@@ -502,14 +503,99 @@ struct ContentView: View {
                 lastObservedPlaybackTime = nil
             }
 
-            if phase == .active && networkMonitor.isWiFiConnected {
-                AppLogger.debug("アプリ復帰：Wi-Fi接続中のため自動同期")
-                Task {
-                    await loadFiles()
-                    if !isOfflineMode {
-                        await scanLibrary()
+            if phase == .active && hasSelectedStartupMode
+                && !isOfflineModeManuallySelected && networkMonitor.isWiFiConnected {
+                AppLogger.debug("アプリ復帰：オンラインモードのため自動同期")
+                beginOnlineSynchronization()
+            }
+        }
+        .overlay {
+            if !hasSelectedStartupMode {
+                startupModeSelectionView
+            }
+        }
+    }
+
+    // 起動するたびに一度だけ表示する。画面遷移・バックグラウンド復帰では再表示しない。
+    private var startupModeSelectionView: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 18) {
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 42))
+                    .foregroundStyle(.tint)
+                Text("接続モードを選択")
+                    .font(.title2.bold())
+                Text("今回の起動で使用するライブラリ接続方法を選択してください。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    hasSelectedStartupMode = true
+                    isOfflineModeManuallySelected = false
+                    BackgroundDownloadManager.shared.restoreSession()
+                    if networkMonitor.isWiFiStatusKnown {
+                        if networkMonitor.isWiFiConnected {
+                            beginOnlineSynchronization()
+                        } else {
+                            activateOfflineMode()
+                        }
                     }
+                } label: {
+                    Label("オンラインで起動", systemImage: "wifi")
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    hasSelectedStartupMode = true
+                    isOfflineModeManuallySelected = true
+                    downloadTask?.cancel()
+                    BackgroundDownloadManager.shared.cancelAllDownloads()
+                    activateOfflineMode()
+                } label: {
+                    Label("オフラインで起動", systemImage: "iphone")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Text("オフラインを選ぶと、管理画面からオンラインに切り替えるまで通信しません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(24)
+            .frame(maxWidth: 360)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+            .padding(24)
+        }
+        .zIndex(100)
+    }
+
+    private func beginOnlineSynchronization() {
+        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
+        Task {
+            await loadFiles()
+            if !isOfflineMode && !isLoading {
+                await scanLibrary()
+            }
+        }
+    }
+
+    private func switchToOfflineModeManually() {
+        isOfflineModeManuallySelected = true
+        downloadTask?.cancel()
+        BackgroundDownloadManager.shared.cancelAllDownloads()
+        activateOfflineMode()
+    }
+
+    private func switchToOnlineModeManually() {
+        isOfflineModeManuallySelected = false
+        hasSelectedStartupMode = true
+        libraryScanStatus = "オンライン接続を試行中..."
+        if networkMonitor.isWiFiStatusKnown {
+            if networkMonitor.isWiFiConnected {
+                beginOnlineSynchronization()
+            } else {
+                activateOfflineMode(errorMessage: "Wi-Fiに接続されていません。接続後にオンライン化を再試行します。")
             }
         }
     }
@@ -1820,12 +1906,36 @@ struct ContentView: View {
                     }
                 }
 
+                Section("接続モード") {
+                    LabeledContent("現在のモード", value: isOfflineMode ? "オフライン" : (isLoading ? "オンライン接続中" : "オンライン"))
+                    LabeledContent("Wi-Fi", value: networkMonitor.isWiFiStatusKnown
+                        ? (networkMonitor.isWiFiConnected ? "接続中" : "未接続")
+                        : "確認中")
+
+                    Button {
+                        switchToOfflineModeManually()
+                    } label: {
+                        Label("オフラインモードに切り替え", systemImage: "iphone")
+                    }
+                    .disabled(isOfflineMode && isOfflineModeManuallySelected)
+
+                    Button {
+                        switchToOnlineModeManually()
+                    } label: {
+                        Label("オンラインに切り替え・再接続", systemImage: "wifi")
+                    }
+                    .disabled(!isOfflineModeManuallySelected && !isOfflineMode && (isLoading || isScanningLibrary))
+
+                    Text("オフラインモード中はWi-Fiが接続されても自動通信しません。オンラインへの切り替えはこの画面から行えます。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("接続状態") {
-                    LabeledContent("ライブラリ", value: isOfflineMode ? "オフライン" : "オンライン")
-                    LabeledContent("Wi-Fi", value: networkMonitor.isWiFiConnected ? "接続中" : "未接続")
                     Button("ライブラリを再読み込み") {
                         Task { await loadFiles() }
                     }
+                    .disabled(isOfflineModeManuallySelected)
                 }
 
                 if !errorMessage.isEmpty {
@@ -2242,6 +2352,8 @@ struct ContentView: View {
 
     private func scanLibrary() async {
 
+        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
+        guard !isOfflineMode else { return }
         guard !isScanningLibrary else {
             return
         }
@@ -2608,6 +2720,10 @@ struct ContentView: View {
     // MARK: - 中断・失敗したダウンロードの再試行
 
     private func retryInterruptedDownloadsIfNeeded() {
+
+        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else {
+            return
+        }
 
         guard backgroundDownloadNeedsRetry else {
             return
@@ -3032,6 +3148,9 @@ struct ContentView: View {
     // MARK: - ファイル・フォルダ
 
     private func loadFiles() async {
+
+        // 起動時の選択前、および手動オフライン中は通信しない。
+        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
 
         // 初回のネットワーク判定が終わるまでは接続要求を開始しない。
         guard networkMonitor.isWiFiStatusKnown else { return }
