@@ -296,7 +296,8 @@ struct TrackArtworkView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-        .task(id: track.path) {
+        .task(id: "\(track.path)|\(allowRemote)") {
+            isLoading = true
             artwork = await ArtworkCache.shared.image(
                 for: track,
                 allowRemote: allowRemote,
