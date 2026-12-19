@@ -34,8 +34,8 @@ struct VisualWallView: View {
     @State private var mode: VisualWallMode = .normal
 
     private let tileSpacing: CGFloat = 6
-    private let smallTileSize: CGFloat = 92
-    private let largeTileSize: CGFloat = 142
+    private let smallTileSize: CGFloat = 88
+    private let largeTileSize: CGFloat = 132
     private let service = OpenListService()
 
     private var sortedTracks: [MusicTrack] {
@@ -213,20 +213,6 @@ private struct VisualWallTile: View {
                     }
                 }
 
-                if artwork != nil {
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.72)],
-                        startPoint: .center,
-                        endPoint: .bottom
-                    )
-                    Text(track.title)
-                        .font(.system(size: 10, weight: .medium))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .foregroundStyle(.white)
-                        .padding(6)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                }
             }
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: 9))
