@@ -32,7 +32,6 @@ struct VisualWallView: View {
     let onSelect: (MusicTrack) -> Void
 
     @State private var mode: VisualWallMode = .normal
-    @State private var availableWidth: CGFloat = 0
 
     private let tileSpacing: CGFloat = 6
     private let smallTileSize: CGFloat = 92
@@ -56,6 +55,7 @@ struct VisualWallView: View {
         case .mostPlayed:
             return Set(
                 musicTracks
+                    .filter { $0.playCount > 0 }
                     .sorted {
                         if $0.playCount != $1.playCount {
                             return $0.playCount > $1.playCount
