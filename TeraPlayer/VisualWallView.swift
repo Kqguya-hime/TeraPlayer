@@ -249,6 +249,53 @@ private struct VisualWallTile: View {
     }
 }
 
+struct TrackArtworkView: View {
+    let track: MusicTrack
+    let fallbackTitle: String
+    let size: CGFloat
+    var cornerRadius: CGFloat = 9
+    let remoteURL: () async throws -> URL
+
+    @State private var artwork: UIImage?
+    @State private var isLoading = true
+
+    var body: some View {
+        ZStack {
+            if let artwork {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipped()
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(Color(uiColor: .secondarySystemBackground))
+
+                if isLoading {
+                    ProgressView()
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: "music.note")
+                            .font(.system(size: size * 0.28))
+                        Text(fallbackTitle)
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+        .task(id: track.path) {
+            artwork = await ArtworkCache.shared.image(for: track, remoteURL: remoteURL)
+            isLoading = false
+        }
+    }
+}
+
 @MainActor
 final class ArtworkCache {
     static let shared = ArtworkCache()
