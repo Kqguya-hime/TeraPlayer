@@ -370,7 +370,11 @@ struct ContentView: View {
     // 現在開いているフォルダー直下にある楽曲だけをビジュアルウォールへ渡す
     private var currentFolderMusicTracks: [MusicTrack] {
         let paths = Set(files.filter(isMusicFile).map { makePath(for: $0) })
-        return musicTracks.filter { paths.contains($0.path) }
+        return musicTracks.filter { track in
+            guard paths.contains(track.path) else { return false }
+            // オフライン時は端末に保存済みの楽曲だけを表示する。
+            return !isOfflineMode || (track.isDownloaded && track.localFileName != nil)
+        }
     }
 
     private let musicExtensions = [
@@ -719,7 +723,7 @@ struct ContentView: View {
             )
         }
         .fullScreenCover(isPresented: $isVisualWallPresented) {
-            VisualWallView(tracks: currentFolderMusicTracks) { track in
+            VisualWallView(tracks: currentFolderMusicTracks, isOfflineMode: isOfflineMode) { track in
                 appendFromVisualWall(track)
             }
         }
@@ -1377,6 +1381,7 @@ struct ContentView: View {
                                     fallbackTitle: metadata.title,
                                     size: 170,
                                     cornerRadius: 16,
+                                    allowRemote: !isOfflineMode,
                                     remoteURL: {
                                         try await service.getMusicURL(path: metadata.path)
                                     }
