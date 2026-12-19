@@ -254,6 +254,7 @@ struct ContentView: View {
     @State private var statisticsPeriod: StatisticsPeriod = .all
     @State private var isPlaylistEditorPresented = false
     @State private var isVisualWallPresented = false
+    @State private var isQueueResetConfirmationPresented = false
     @State private var editingPlaylistID: String? = nil
     @State private var playlistNameDraft = ""
     @State private var pendingPlaylistTrackPaths: [String]? = nil
@@ -365,6 +366,12 @@ struct ContentView: View {
     @State private var isRecoveringDownloads = false
     
     private let service = OpenListService()
+
+    // 現在開いているフォルダー直下にある楽曲だけをビジュアルウォールへ渡す
+    private var currentFolderMusicTracks: [MusicTrack] {
+        let paths = Set(files.filter(isMusicFile).map { makePath(for: $0) })
+        return musicTracks.filter { paths.contains($0.path) }
+    }
 
     private let musicExtensions = [
         "mp3", "m4a", "aac", "wav", "aiff", "flac"
@@ -712,7 +719,7 @@ struct ContentView: View {
             )
         }
         .fullScreenCover(isPresented: $isVisualWallPresented) {
-            VisualWallView { track in
+            VisualWallView(tracks: currentFolderMusicTracks) { track in
                 appendFromVisualWall(track)
             }
         }
@@ -1527,6 +1534,10 @@ struct ContentView: View {
                         Text("再生キュー（\(queue.count)曲）")
                             .font(.headline)
                         Spacer()
+                        Button("リセット", role: .destructive) {
+                            isQueueResetConfirmationPresented = true
+                        }
+                        .disabled(queue.isEmpty)
                         EditButton()
                     }
 
@@ -1560,6 +1571,18 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("再生")
+            .confirmationDialog(
+                "再生キューをリセットしますか？",
+                isPresented: $isQueueResetConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("キューを空にする", role: .destructive) {
+                    resetPlaybackQueue()
+                }
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("再生中の楽曲は停止せず、次に再生する楽曲だけをすべて削除します。")
+            }
         }
         .sheet(isPresented: $isNowPlayingPlaylistPickerPresented) {
             nowPlayingPlaylistPickerSheet
@@ -3377,6 +3400,16 @@ struct ContentView: View {
         }
 
         queue.append(contentsOf: items)
+    }
+
+    // 再生中の曲は維持し、次に再生するキューと自動補充条件を解除する
+    private func resetPlaybackQueue() {
+        queue.removeAll()
+        activeRefillCondition = nil
+        isPlaylistPlayback = false
+        isShuffle = false
+        isUnplayedShuffle = false
+        normalShuffleNeedsReset = false
     }
 
     // ビジュアルウォールから選んだ曲を、再生中の曲を変えずにキュー末尾へ追加
