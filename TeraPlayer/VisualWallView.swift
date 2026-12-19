@@ -32,6 +32,8 @@ struct VisualWallView: View {
     let onSelect: (MusicTrack) -> Void
 
     @State private var mode: VisualWallMode = .normal
+    @State private var pendingTrack: MusicTrack?
+    @State private var isAddConfirmationPresented = false
 
     private let tileSpacing: CGFloat = 6
     private let smallTileSize: CGFloat = 88
@@ -112,7 +114,8 @@ struct VisualWallView: View {
                                                 try await service.getMusicURL(path: item.track.path)
                                             },
                                             onSelect: {
-                                                onSelect(item.track)
+                                                pendingTrack = item.track
+                                                isAddConfirmationPresented = true
                                             }
                                         )
                                     }
@@ -131,6 +134,25 @@ struct VisualWallView: View {
                     Button("閉じる") {
                         dismiss()
                     }
+                }
+            }
+            .confirmationDialog(
+                "再生キューに追加",
+                isPresented: $isAddConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                if let pendingTrack {
+                    Button("「\\(pendingTrack.title)」を追加") {
+                        onSelect(pendingTrack)
+                        self.pendingTrack = nil
+                    }
+                }
+                Button("キャンセル", role: .cancel) {
+                    pendingTrack = nil
+                }
+            } message: {
+                if let pendingTrack {
+                    Text(pendingTrack.title)
                 }
             }
             .overlay {
@@ -228,7 +250,7 @@ private struct VisualWallTile: View {
 }
 
 @MainActor
-private final class ArtworkCache {
+final class ArtworkCache {
     static let shared = ArtworkCache()
 
     private let memoryCache = NSCache<NSString, UIImage>()
