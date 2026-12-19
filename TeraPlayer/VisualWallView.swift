@@ -29,6 +29,7 @@ struct VisualWallView: View {
     @Environment(\.dismiss) private var dismiss
 
     let tracks: [MusicTrack]
+    let isOfflineMode: Bool
     let onSelect: (MusicTrack) -> Void
 
     @State private var mode: VisualWallMode = .normal
@@ -110,6 +111,7 @@ struct VisualWallView: View {
                                         VisualWallTile(
                                             track: item.track,
                                             size: item.isHighlighted ? largeTileSize : smallTileSize,
+                                            allowRemote: !isOfflineMode,
                                             remoteURL: {
                                                 try await service.getMusicURL(path: item.track.path)
                                             },
@@ -201,6 +203,7 @@ struct VisualWallView: View {
 private struct VisualWallTile: View {
     let track: MusicTrack
     let size: CGFloat
+    let allowRemote: Bool
     let remoteURL: () async throws -> URL
     let onSelect: () -> Void
 
@@ -241,7 +244,11 @@ private struct VisualWallTile: View {
         .buttonStyle(.plain)
         .accessibilityLabel(track.title)
         .task(id: track.path) {
-            artwork = await ArtworkCache.shared.image(for: track, remoteURL: remoteURL)
+            artwork = await ArtworkCache.shared.image(
+                for: track,
+                allowRemote: allowRemote,
+                remoteURL: remoteURL
+            )
             isLoading = false
         }
     }
@@ -252,6 +259,7 @@ struct TrackArtworkView: View {
     let fallbackTitle: String
     let size: CGFloat
     var cornerRadius: CGFloat = 9
+    var allowRemote: Bool = true
     let remoteURL: () async throws -> URL
 
     @State private var artwork: UIImage?
@@ -288,7 +296,11 @@ struct TrackArtworkView: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: track.path) {
-            artwork = await ArtworkCache.shared.image(for: track, remoteURL: remoteURL)
+            artwork = await ArtworkCache.shared.image(
+                for: track,
+                allowRemote: allowRemote,
+                remoteURL: remoteURL
+            )
             isLoading = false
         }
     }
@@ -298,11 +310,21 @@ struct TrackArtworkView: View {
 final class ArtworkCache {
     static let shared = ArtworkCache()
 
+    private enum ArtworkTimeoutError: Error {
+        case timedOut
+    }
+
     private let memoryCache = NSCache<NSString, UIImage>()
     private let fileManager = FileManager.default
+    private var recentFailures: [String: Date] = [:]
+
+    private let requestTimeout: UInt64 = 5_000_000_000
+    private let failureRetryInterval: TimeInterval = 10 * 60
+    private let missingCacheLifetime: TimeInterval = 24 * 60 * 60
 
     func image(
         for track: MusicTrack,
+        allowRemote: Bool = true,
         remoteURL: @escaping () async throws -> URL
     ) async -> UIImage? {
         let key = cacheKey(for: track.path)
@@ -312,13 +334,28 @@ final class ArtworkCache {
         }
 
         do {
-            let cacheURL = try cacheDirectory().appendingPathComponent(key + ".jpg")
+            let directory = try cacheDirectory()
+            let imageURL = directory.appendingPathComponent(key + ".jpg")
+            let missingURL = directory.appendingPathComponent(key + ".missing")
 
-            if fileManager.fileExists(atPath: cacheURL.path),
-               let data = try? Data(contentsOf: cacheURL),
+            if fileManager.fileExists(atPath: imageURL.path),
+               let data = try? Data(contentsOf: imageURL),
                let image = UIImage(data: data) {
                 memoryCache.setObject(image, forKey: key as NSString)
                 return image
+            }
+
+            if fileManager.fileExists(atPath: missingURL.path),
+               let attributes = try? fileManager.attributesOfItem(atPath: missingURL.path),
+               let modifiedAt = attributes[.modificationDate] as? Date,
+               Date().timeIntervalSince(modifiedAt) < missingCacheLifetime {
+                return nil
+            }
+
+            // 通信失敗は「画像なし」と区別し、10分間だけ再試行を抑制する。
+            if let failedAt = recentFailures[key],
+               Date().timeIntervalSince(failedAt) < failureRetryInterval {
+                return nil
             }
 
             let sourceURL: URL
@@ -327,18 +364,26 @@ final class ArtworkCache {
                 if fileManager.fileExists(atPath: localURL.path) {
                     sourceURL = localURL
                 } else {
+                    // オフライン時はローカルファイルがなければ通信しない。
+                    guard allowRemote else { return nil }
                     sourceURL = try await remoteURL()
                 }
             } else {
+                // オフライン時は未保存楽曲のURLを取得しない。
+                guard allowRemote else { return nil }
                 sourceURL = try await remoteURL()
             }
 
-            let asset = AVURLAsset(url: sourceURL)
-            let metadata = try await asset.load(.commonMetadata)
-            guard let artworkItem = metadata.first(where: {
-                $0.commonKey == .commonKeyArtwork
-            }), let data = try await artworkItem.load(.dataValue),
-                  let sourceImage = UIImage(data: data) else {
+            let artworkData = try await loadArtworkData(from: sourceURL)
+            guard let artworkData else {
+                // メタデータに画像が存在しないことを確認できた場合だけ記録する。
+                try Data().write(to: missingURL, options: .atomic)
+                recentFailures.removeValue(forKey: key)
+                return nil
+            }
+
+            guard let sourceImage = UIImage(data: artworkData) else {
+                recentFailures[key] = Date()
                 return nil
             }
 
@@ -347,12 +392,46 @@ final class ArtworkCache {
                 return thumbnail
             }
 
-            try thumbnailData.write(to: cacheURL, options: .atomic)
+            try thumbnailData.write(to: imageURL, options: .atomic)
+            try? fileManager.removeItem(at: missingURL)
+            recentFailures.removeValue(forKey: key)
             memoryCache.setObject(thumbnail, forKey: key as NSString)
             return thumbnail
-        } catch {
-            AppLogger.debug("アルバムアート取得失敗（\(track.title)）: \(error.localizedDescription)")
+        } catch is CancellationError {
             return nil
+        } catch {
+            recentFailures[key] = Date()
+            AppLogger.debug("アルバムアート取得失敗（\\(track.title)）: \\(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    // AVAssetの読み込み自体を5秒でキャンセルする。
+    private func loadArtworkData(from url: URL) async throws -> Data? {
+        try await withThrowingTaskGroup(of: Data?.self) { group in
+            group.addTask {
+                let asset = AVURLAsset(url: url)
+                return try await withTaskCancellationHandler {
+                    let metadata = try await asset.load(.commonMetadata)
+                    guard let artworkItem = metadata.first(where: {
+                        $0.commonKey == .commonKeyArtwork
+                    }) else {
+                        return nil
+                    }
+                    return try await artworkItem.load(.dataValue)
+                } onCancel: {
+                    asset.cancelLoading()
+                }
+            }
+
+            group.addTask {
+                try await Task.sleep(nanoseconds: self.requestTimeout)
+                throw ArtworkTimeoutError.timedOut
+            }
+
+            let result = try await group.next() ?? nil
+            group.cancelAll()
+            return result
         }
     }
 
