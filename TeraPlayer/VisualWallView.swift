@@ -142,7 +142,7 @@ struct VisualWallView: View {
                 titleVisibility: .visible
             ) {
                 if let pendingTrack {
-                    Button("「\\(pendingTrack.title)」を追加") {
+                    Button("「\(pendingTrack.title)」を追加") {
                         onSelect(pendingTrack)
                         self.pendingTrack = nil
                     }
