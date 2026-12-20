@@ -1315,9 +1315,9 @@ struct ContentView: View {
 
         switch playlistPlaybackOperation {
         case .replace:
-            queue = newItems
+            queue = Array(newItems.prefix(remainingQueueCapacity))
         case .append:
-            queue.append(contentsOf: newItems)
+            queue.append(contentsOf: newItems.prefix(remainingQueueCapacity))
         }
 
         isPlaylistPlaybackSheetPresented = false
@@ -3560,9 +3560,9 @@ struct ContentView: View {
 
         switch queueOperation {
         case .replace:
-            queue = newItems
+            queue = Array(newItems.prefix(remainingQueueCapacity))
         case .append:
-            queue.append(contentsOf: newItems)
+            queue.append(contentsOf: newItems.prefix(remainingQueueCapacity))
         }
 
         // 最後に作成・追加した条件だけを自動補充条件として保持
