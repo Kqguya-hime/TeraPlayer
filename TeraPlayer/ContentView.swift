@@ -409,7 +409,7 @@ struct ContentView: View {
     @State private var selectedQueuePaths: Set<String> = []
 
     private var remainingQueueCapacity: Int {
-        max(0, maximumQueueCount - (currentTrack == nil ? 0 : 1) - queue.count)
+        max(0, maximumQueueCount - queue.count)
     }
 
     private enum ShuffleMode: Equatable {
@@ -1658,7 +1658,7 @@ struct ContentView: View {
 
                 Section {
                     HStack(spacing: 12) {
-                        Text("再生キュー（\(queue.count + (currentTrack == nil ? 0 : 1))/\(maximumQueueCount)曲）")
+                        Text("再生キュー（\(queue.count)/\(maximumQueueCount)曲）")
                             .font(.headline)
                         Spacer(minLength: 4)
                         if isQueueEditing {
@@ -3694,11 +3694,12 @@ struct ContentView: View {
 
     // 曲をキューの先頭へ配置し、再生中の曲がなければ再生を開始する
     private func placeQueueItemAtFront(_ item: QueueItem) {
-        if !queue.contains(where: { $0.path == item.path }), remainingQueueCapacity > 0 {
+        if !queue.contains(where: { $0.path == item.path }) {
+            guard remainingQueueCapacity > 0 else { return }
             queue.insert(item, at: 0)
         }
 
-        guard currentTrack == nil else { return }
+        guard currentTrack == nil, !queue.isEmpty else { return }
 
         let firstItem = queue.removeFirst()
         Task {
