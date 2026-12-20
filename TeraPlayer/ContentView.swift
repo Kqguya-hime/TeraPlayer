@@ -253,6 +253,8 @@ struct ContentView: View {
     @Query private var playlists: [MusicPlaylist]
     @State private var statisticsPeriod: StatisticsPeriod = .all
     @State private var isPlaylistEditorPresented = false
+    @State private var isVisualWallPresented = false
+    @State private var isQueueResetConfirmationPresented = false
     @State private var editingPlaylistID: String? = nil
     @State private var playlistNameDraft = ""
     @State private var pendingPlaylistTrackPaths: [String]? = nil
@@ -276,6 +278,10 @@ struct ContentView: View {
     @State private var files: [OpenListFile] = []
     @State private var currentPath = OpenListConfiguration.rootPath
     @State private var isOfflineMode = false
+    // 起動ごとに選択し、バックグラウンド復帰では再表示しない。
+    @State private var hasSelectedStartupMode = false
+    // trueの場合、Wi-Fiの変化によるオンライン接続を禁止する。
+    @State private var isOfflineModeManuallySelected = false
     @State private var activeLibraryRequestID = UUID()
 
     // ライブラリ検索
@@ -365,6 +371,33 @@ struct ContentView: View {
     
     private let service = OpenListService()
 
+    // Wi-Fi状態が未確定、未接続、またはOpenListオフライン時はクラウドへアクセスしない。
+    private var canFetchArtworkRemotely: Bool {
+        networkMonitor.isWiFiStatusKnown
+            && networkMonitor.isWiFiConnected
+            && !isOfflineMode
+    }
+
+    // オフライン再生可能な曲は、SwiftDataのフラグだけでなく実ファイルも確認する。
+    private func isOfflineTrackAvailable(_ track: MusicTrack) -> Bool {
+        guard track.isDownloaded, let localFileName = track.localFileName else { return false }
+        return (try? OfflineMusicStore().fileExists(localFileName)) == true
+    }
+
+    private var offlineAvailableTracks: [MusicTrack] {
+        musicTracks.filter(isOfflineTrackAvailable)
+    }
+
+    private var availableLibraryTracks: [MusicTrack] {
+        isOfflineMode ? offlineAvailableTracks : musicTracks
+    }
+
+    // 現在開いているフォルダー直下にある楽曲だけをビジュアルウォールへ渡す
+    private var currentFolderMusicTracks: [MusicTrack] {
+        let paths = Set(files.filter(isMusicFile).map { makePath(for: $0) })
+        return availableLibraryTracks.filter { paths.contains($0.path) }
+    }
+
     private let musicExtensions = [
         "mp3", "m4a", "aac", "wav", "aiff", "flac"
     ]
@@ -433,7 +466,6 @@ struct ContentView: View {
         .task {
             networkMonitor.start()
             configureBackgroundDownloadCallbacks()
-            BackgroundDownloadManager.shared.restoreSession()
             configureAudioSession()
             configureNowPlaying()
             // 初回のWi-Fi状態がNetworkMonitorから届いてからライブラリを読み込む。
@@ -451,23 +483,21 @@ struct ContentView: View {
             }
         }
         .onChange(of: networkMonitor.isWiFiStatusKnown) { _, isKnown in
-            // 起動直後の初回判定。Wi-Fiがなければ通信を試さず即座にオフラインへ移行。
-            if isKnown && !networkMonitor.isWiFiConnected {
+            guard isKnown, hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
+            if networkMonitor.isWiFiConnected {
+                beginOnlineSynchronization()
+            } else {
                 activateOfflineMode()
             }
         }
         .onChange(of: networkMonitor.isWiFiConnected) { _, isConnected in
+            guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
             if isConnected {
                 AppLogger.debug("Wi-Fi接続を検知：ライブラリ再接続と自動同期を開始")
-                Task {
-                    await loadFiles()
-                    if !isOfflineMode {
-                        await scanLibrary()
-                    }
-                }
+                beginOnlineSynchronization()
                 retryInterruptedDownloadsIfNeeded()
             } else if networkMonitor.isWiFiStatusKnown {
-                // 通信中にWi-Fiが切れた場合も、待たずに保存済みライブラリへ切り替える。
+                // オンライン利用中にWi-Fiが切れた場合は保存済みライブラリへ切り替える。
                 activateOfflineMode()
             }
         }
@@ -483,14 +513,108 @@ struct ContentView: View {
                 lastObservedPlaybackTime = nil
             }
 
-            if phase == .active && networkMonitor.isWiFiConnected {
-                AppLogger.debug("アプリ復帰：Wi-Fi接続中のため自動同期")
-                Task {
-                    await loadFiles()
-                    if !isOfflineMode {
-                        await scanLibrary()
+            if phase == .active && hasSelectedStartupMode
+                && !isOfflineModeManuallySelected && networkMonitor.isWiFiConnected {
+                AppLogger.debug("アプリ復帰：オンラインモードのため自動同期")
+                beginOnlineSynchronization()
+            }
+        }
+        .overlay {
+            if !hasSelectedStartupMode {
+                startupModeSelectionView
+            }
+        }
+    }
+
+    // 起動するたびに一度だけ表示する。画面遷移・バックグラウンド復帰では再表示しない。
+    private var startupModeSelectionView: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 18) {
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 42))
+                    .foregroundStyle(.tint)
+                Text("接続モードを選択")
+                    .font(.title2.bold())
+                Text("今回の起動で使用するライブラリ接続方法を選択してください。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    hasSelectedStartupMode = true
+                    isOfflineModeManuallySelected = false
+                    BackgroundDownloadManager.shared.restoreSession()
+                    if networkMonitor.isWiFiStatusKnown {
+                        if networkMonitor.isWiFiConnected {
+                            beginOnlineSynchronization()
+                        } else {
+                            activateOfflineMode()
+                        }
                     }
+                } label: {
+                    Label("オンラインで起動", systemImage: "wifi")
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    hasSelectedStartupMode = true
+                    isOfflineModeManuallySelected = true
+                    downloadTask?.cancel()
+                    BackgroundDownloadManager.shared.cancelAllDownloads()
+                    activateOfflineMode()
+                } label: {
+                    Label("オフラインで起動", systemImage: "iphone")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Text("オフラインを選ぶと、管理画面からオンラインに切り替えるまで通信しません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(24)
+            .frame(maxWidth: 360)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+            .padding(24)
+        }
+        .zIndex(100)
+    }
+
+    private func beginOnlineSynchronization() {
+        guard hasSelectedStartupMode,
+              !isOfflineModeManuallySelected,
+              networkMonitor.isWiFiStatusKnown,
+              networkMonitor.isWiFiConnected else { return }
+
+        Task {
+            await loadFiles()
+
+            // 接続中にWi-Fiが切れた場合や取得に失敗した場合はスキャンしない。
+            guard networkMonitor.isWiFiStatusKnown,
+                  networkMonitor.isWiFiConnected,
+                  !isOfflineMode,
+                  !isLoading else { return }
+
+            await scanLibrary()
+        }
+    }
+
+    private func switchToOfflineModeManually() {
+        isOfflineModeManuallySelected = true
+        downloadTask?.cancel()
+        BackgroundDownloadManager.shared.cancelAllDownloads()
+        activateOfflineMode()
+    }
+
+    private func switchToOnlineModeManually() {
+        isOfflineModeManuallySelected = false
+        hasSelectedStartupMode = true
+        libraryScanStatus = "オンライン接続を試行中..."
+        if networkMonitor.isWiFiStatusKnown {
+            if networkMonitor.isWiFiConnected {
+                beginOnlineSynchronization()
+            } else {
+                activateOfflineMode(errorMessage: "Wi-Fiに接続されていません。接続後にオンライン化を再試行します。")
             }
         }
     }
@@ -532,6 +656,14 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+
+                Button {
+                    isVisualWallPresented = true
+                } label: {
+                    Label("ビジュアルウォール", systemImage: "square.grid.2x2")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
 
                 Button {
                     startAllLibraryShuffle()
@@ -701,6 +833,11 @@ struct ContentView: View {
                     )
                 }
             )
+        }
+        .fullScreenCover(isPresented: $isVisualWallPresented) {
+            VisualWallView(tracks: currentFolderMusicTracks, isOfflineMode: !canFetchArtworkRemotely) { track in
+                appendFromVisualWall(track)
+            }
         }
     }
 
@@ -1138,7 +1275,10 @@ struct ContentView: View {
 
         // ライブラリから消えた曲は再生対象に含めない
         let tracksByPath = musicTracksByPath
-        candidatePaths = candidatePaths.filter { tracksByPath[$0] != nil }
+        candidatePaths = candidatePaths.filter { path in
+            guard let track = tracksByPath[path] else { return false }
+            return !isOfflineMode || isOfflineTrackAvailable(track)
+        }
 
         // 同一プレイリスト内の重複パスも除外
         var seenPaths = Set<String>()
@@ -1220,7 +1360,7 @@ struct ContentView: View {
                     $0.id == addingTracksToPlaylistID
                 }) {
                     ForEach(
-                        musicTracks
+                        availableLibraryTracks
                             .filter { track in
                                 let keyword = playlistTrackSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !keyword.isEmpty else { return true }
@@ -1350,13 +1490,26 @@ struct ContentView: View {
                         }
 
                         VStack(spacing: 18) {
-                            Image(systemName: "music.note")
-                                .font(.system(size: 54))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 170)
-                                .background(appearanceTheme == "light" ? Color(red: 0.93, green: 0.89, blue: 0.82) : Color(.quaternarySystemFill))
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                            if let metadata {
+                                TrackArtworkView(
+                                    track: metadata,
+                                    fallbackTitle: metadata.title,
+                                    size: 170,
+                                    cornerRadius: 16,
+                                    allowRemote: canFetchArtworkRemotely,
+                                    remoteURL: {
+                                        try await service.getMusicURL(path: metadata.path)
+                                    }
+                                )
+                            } else {
+                                Image(systemName: "music.note")
+                                    .font(.system(size: 54))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 170)
+                                    .background(appearanceTheme == "light" ? Color(red: 0.93, green: 0.89, blue: 0.82) : Color(.quaternarySystemFill))
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                            }
 
                             VStack(spacing: 6) {
                                 Text(metadata?.title ?? (track.file.name as NSString).deletingPathExtension)
@@ -1497,11 +1650,20 @@ struct ContentView: View {
                 }
 
                 Section {
-                    HStack {
+                    HStack(spacing: 20) {
                         Text("再生キュー（\(queue.count)曲）")
                             .font(.headline)
-                        Spacer()
+                        Spacer(minLength: 12)
+                        Button("リセット", role: .destructive) {
+                            isQueueResetConfirmationPresented = true
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .buttonStyle(.borderless)
+                        .disabled(queue.isEmpty)
+
                         EditButton()
+                            .fixedSize(horizontal: true, vertical: false)
+                            .buttonStyle(.borderless)
                     }
 
                     if queue.isEmpty {
@@ -1534,6 +1696,18 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("再生")
+            .confirmationDialog(
+                "再生キューをリセットしますか？",
+                isPresented: $isQueueResetConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("キューを空にする", role: .destructive) {
+                    resetPlaybackQueue()
+                }
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("再生中の楽曲は停止せず、次に再生する楽曲だけをすべて削除します。")
+            }
         }
         .sheet(isPresented: $isNowPlayingPlaylistPickerPresented) {
             nowPlayingPlaylistPickerSheet
@@ -1759,12 +1933,36 @@ struct ContentView: View {
                     }
                 }
 
+                Section("接続モード") {
+                    LabeledContent("現在のモード", value: isOfflineMode ? "オフライン" : (isLoading ? "オンライン接続中" : "オンライン"))
+                    LabeledContent("Wi-Fi", value: networkMonitor.isWiFiStatusKnown
+                        ? (networkMonitor.isWiFiConnected ? "接続中" : "未接続")
+                        : "確認中")
+
+                    Button {
+                        switchToOfflineModeManually()
+                    } label: {
+                        Label("オフラインモードに切り替え", systemImage: "iphone")
+                    }
+                    .disabled(isOfflineMode && isOfflineModeManuallySelected)
+
+                    Button {
+                        switchToOnlineModeManually()
+                    } label: {
+                        Label("オンラインに切り替え・再接続", systemImage: "wifi")
+                    }
+                    .disabled(!isOfflineModeManuallySelected && !isOfflineMode && (isLoading || isScanningLibrary))
+
+                    Text("オフラインモード中はWi-Fiが接続されても自動通信しません。オンラインへの切り替えはこの画面から行えます。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("接続状態") {
-                    LabeledContent("ライブラリ", value: isOfflineMode ? "オフライン" : "オンライン")
-                    LabeledContent("Wi-Fi", value: networkMonitor.isWiFiConnected ? "接続中" : "未接続")
                     Button("ライブラリを再読み込み") {
                         Task { await loadFiles() }
                     }
+                    .disabled(isOfflineModeManuallySelected)
                 }
 
                 if !errorMessage.isEmpty {
@@ -2117,23 +2315,21 @@ struct ContentView: View {
     // MARK: - ライブラリ表示データ
 
     private var artistNames: [String] {
-        Array(Set(musicTracks.compactMap { track in
+        Array(Set(availableLibraryTracks.compactMap { track in
             track.artist?.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty })).sorted()
     }
 
     private var albumNames: [String] {
-        Array(Set(musicTracks.compactMap { track in
+        Array(Set(availableLibraryTracks.compactMap { track in
             track.album?.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty })).sorted()
     }
 
     private var libraryDisplayFiles: [OpenListFile] {
         let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tracksByPath = musicTracksByPath
-
         if let artist = selectedArtist {
-            return musicTracks
+            return availableLibraryTracks
                 .filter { $0.artist == artist }
                 .filter { keyword.isEmpty || searchField.matches($0, keyword: keyword) }
                 .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -2141,7 +2337,7 @@ struct ContentView: View {
         }
 
         if let album = selectedAlbum {
-            return musicTracks
+            return availableLibraryTracks
                 .filter { $0.album == album }
                 .filter { keyword.isEmpty || searchField.matches($0, keyword: keyword) }
                 .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -2181,6 +2377,8 @@ struct ContentView: View {
 
     private func scanLibrary() async {
 
+        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
+        guard !isOfflineMode else { return }
         guard !isScanningLibrary else {
             return
         }
@@ -2285,11 +2483,12 @@ struct ContentView: View {
                     modificationChanged = false
                 }
 
-                // サイズまたは更新日時が異なれば変更あり
+                // サイズ・更新日時・署名のいずれかが変われば変更あり。
                 let isChanged =
                     isNew ||
                     track.fileSize != scanned.file.size ||
-                    modificationChanged
+                    modificationChanged ||
+                    track.cloudSign != scanned.file.sign
 
                 // ファイル名を更新
                 track.fileName = scanned.file.name
@@ -2311,17 +2510,9 @@ struct ContentView: View {
                     "差分検出: \(isNew ? "新規" : "変更") / \(scanned.file.name)"
                 )
 
-                // 7. 変更された曲のローカル音源を無効化
-                if let oldLocalFileName = track.localFileName {
-
-                    // 古いファイルを削除
-                    try? store.deleteFile(oldLocalFileName)
-                }
-
-                track.isDownloaded = false
-                track.localFileName = nil
-
-                // 8. メタデータを取得
+                // 7. メタデータを先に取得する。
+                // 取得に失敗した場合は既存のオフライン音源とメタデータを保持し、
+                // 次回同期で再試行できるようクラウド同期情報も更新しない。
                 do {
 
                     let musicURL = try await service.getMusicURL(
@@ -2365,6 +2556,18 @@ struct ContentView: View {
                     // 再生時間
                     track.duration = metadata.duration
 
+                    // メタデータ取得に成功した後でのみ、古いオフライン音源を無効化する。
+                    if let oldLocalFileName = track.localFileName {
+                        do {
+                            try store.deleteFile(oldLocalFileName)
+                            track.isDownloaded = false
+                            track.localFileName = nil
+                        } catch {
+                            // 削除できなかった場合は既存のローカルコピーを保持する。
+                            AppLogger.error("古いオフライン音源の削除に失敗: \(oldLocalFileName) / \(error.localizedDescription)")
+                        }
+                    }
+
                     // クラウドの同期情報を保存
                     track.fileSize = scanned.file.size
                     track.cloudModified = scanned.file.modified
@@ -2374,7 +2577,8 @@ struct ContentView: View {
 
                 } catch {
 
-                    // 失敗した場合は次回の同期で再試行できるようにする
+                    // 失敗した場合は次回の同期で再試行できるようにする。
+                    // 既存のローカル音源・メタデータ・同期情報は保持する。
                     metadataFailures.append(scanned.file.name)
 
                     AppLogger.debug(
@@ -2547,6 +2751,10 @@ struct ContentView: View {
     // MARK: - 中断・失敗したダウンロードの再試行
 
     private func retryInterruptedDownloadsIfNeeded() {
+
+        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else {
+            return
+        }
 
         guard backgroundDownloadNeedsRetry else {
             return
@@ -2972,6 +3180,15 @@ struct ContentView: View {
 
     private func loadFiles() async {
 
+        // 起動時の選択前は何もしない。
+        guard hasSelectedStartupMode else { return }
+
+        // 手動オフライン中は通信せず、現在の階層から保存済み一覧を再構築する。
+        if isOfflineModeManuallySelected {
+            files = makeOfflineFiles()
+            return
+        }
+
         // 初回のネットワーク判定が終わるまでは接続要求を開始しない。
         guard networkMonitor.isWiFiStatusKnown else { return }
 
@@ -3030,6 +3247,16 @@ struct ContentView: View {
         isLoading = false
         isOfflineMode = true
         files = makeOfflineFiles()
+
+        // オンライン中に作られたキューには未ダウンロード曲が含まれる可能性がある。
+        // オフラインへ切り替える時点で、実ファイルが存在する曲だけを残す。
+        queue = queue.filter { item in
+            guard let track = musicTracks.first(where: { $0.path == item.path }) else {
+                return false
+            }
+            return isOfflineTrackAvailable(track)
+        }
+
         libraryScanStatus = "オフラインモード：保存済み \(offlineSavedTrackCount) 曲"
         self.errorMessage = errorMessage ?? ""
     }
@@ -3234,7 +3461,7 @@ struct ContentView: View {
 
     // アーティスト／アルバムに属する全曲をライブラリ全体から取得
     private func tracks(for target: QueueTarget) -> [MusicTrack] {
-        let matchingTracks = musicTracks.filter { track in
+        let matchingTracks = availableLibraryTracks.filter { track in
             switch target.kind {
             case .artist:
                 return track.artist?
@@ -3324,7 +3551,7 @@ struct ContentView: View {
         }
 
         let queuedPaths = Set(queue.map(\.path))
-        var candidates = musicTracks
+        var candidates = availableLibraryTracks
             .filter { condition.trackPaths.contains($0.path) }
             .filter {
                 $0.path != currentTrack?.path
@@ -3351,6 +3578,28 @@ struct ContentView: View {
         }
 
         queue.append(contentsOf: items)
+    }
+
+    // 再生中の曲は維持し、次に再生するキューと自動補充条件を解除する
+    private func resetPlaybackQueue() {
+        queue.removeAll()
+        activeRefillCondition = nil
+        isPlaylistPlayback = false
+        isShuffle = false
+        isUnplayedShuffle = false
+        normalShuffleNeedsReset = false
+    }
+
+    // ビジュアルウォールから選んだ曲を、再生中の曲を変えずにキュー末尾へ追加
+    private func appendFromVisualWall(_ track: MusicTrack) {
+        // 現在再生中の曲は重複追加しない
+        guard currentTrack?.path != track.path else {
+            return
+        }
+
+        // すでにキューにある場合は末尾へ移動し、重複を作らない
+        queue.removeAll { $0.path == track.path }
+        queue.append(queueItem(for: track, source: .manual))
     }
 
     // 曲を選択したときの処理
@@ -3447,10 +3696,7 @@ struct ContentView: View {
 
     // シャッフル対象の楽曲をSwiftDataから取得する
     private var availableShuffleTracks: [MusicTrack] {
-        if isOfflineMode {
-            return musicTracks.filter { $0.isDownloaded && $0.localFileName != nil }
-        }
-        return musicTracks
+        availableLibraryTracks
     }
 
     private var shuffleCandidateTracks: [MusicTrack] {
