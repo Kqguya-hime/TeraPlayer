@@ -1360,7 +1360,7 @@ struct ContentView: View {
                     $0.id == addingTracksToPlaylistID
                 }) {
                     ForEach(
-                        musicTracks
+                        availableLibraryTracks
                             .filter { track in
                                 let keyword = playlistTrackSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !keyword.isEmpty else { return true }
@@ -3247,6 +3247,16 @@ struct ContentView: View {
         isLoading = false
         isOfflineMode = true
         files = makeOfflineFiles()
+
+        // オンライン中に作られたキューには未ダウンロード曲が含まれる可能性がある。
+        // オフラインへ切り替える時点で、実ファイルが存在する曲だけを残す。
+        queue = queue.filter { item in
+            guard let track = musicTracks.first(where: { $0.path == item.path }) else {
+                return false
+            }
+            return isOfflineTrackAvailable(track)
+        }
+
         libraryScanStatus = "オフラインモード：保存済み \(offlineSavedTrackCount) 曲"
         self.errorMessage = errorMessage ?? ""
     }
