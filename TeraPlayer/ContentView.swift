@@ -378,14 +378,24 @@ struct ContentView: View {
             && !isOfflineMode
     }
 
+    // オフライン再生可能な曲は、SwiftDataのフラグだけでなく実ファイルも確認する。
+    private func isOfflineTrackAvailable(_ track: MusicTrack) -> Bool {
+        guard track.isDownloaded, let localFileName = track.localFileName else { return false }
+        return (try? OfflineMusicStore().fileExists(localFileName)) == true
+    }
+
+    private var offlineAvailableTracks: [MusicTrack] {
+        musicTracks.filter(isOfflineTrackAvailable)
+    }
+
+    private var availableLibraryTracks: [MusicTrack] {
+        isOfflineMode ? offlineAvailableTracks : musicTracks
+    }
+
     // 現在開いているフォルダー直下にある楽曲だけをビジュアルウォールへ渡す
     private var currentFolderMusicTracks: [MusicTrack] {
         let paths = Set(files.filter(isMusicFile).map { makePath(for: $0) })
-        return musicTracks.filter { track in
-            guard paths.contains(track.path) else { return false }
-            // オフライン時や接続状態未確定時は端末保存済みの楽曲だけを表示する。
-            return canFetchArtworkRemotely || (track.isDownloaded && track.localFileName != nil)
-        }
+        return availableLibraryTracks.filter { paths.contains($0.path) }
     }
 
     private let musicExtensions = [
@@ -1265,7 +1275,10 @@ struct ContentView: View {
 
         // ライブラリから消えた曲は再生対象に含めない
         let tracksByPath = musicTracksByPath
-        candidatePaths = candidatePaths.filter { tracksByPath[$0] != nil }
+        candidatePaths = candidatePaths.filter { path in
+            guard let track = tracksByPath[path] else { return false }
+            return !isOfflineMode || isOfflineTrackAvailable(track)
+        }
 
         // 同一プレイリスト内の重複パスも除外
         var seenPaths = Set<String>()
@@ -2302,23 +2315,21 @@ struct ContentView: View {
     // MARK: - ライブラリ表示データ
 
     private var artistNames: [String] {
-        Array(Set(musicTracks.compactMap { track in
+        Array(Set(availableLibraryTracks.compactMap { track in
             track.artist?.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty })).sorted()
     }
 
     private var albumNames: [String] {
-        Array(Set(musicTracks.compactMap { track in
+        Array(Set(availableLibraryTracks.compactMap { track in
             track.album?.trimmingCharacters(in: .whitespacesAndNewlines)
         }.filter { !$0.isEmpty })).sorted()
     }
 
     private var libraryDisplayFiles: [OpenListFile] {
         let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tracksByPath = musicTracksByPath
-
         if let artist = selectedArtist {
-            return musicTracks
+            return availableLibraryTracks
                 .filter { $0.artist == artist }
                 .filter { keyword.isEmpty || searchField.matches($0, keyword: keyword) }
                 .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -2326,7 +2337,7 @@ struct ContentView: View {
         }
 
         if let album = selectedAlbum {
-            return musicTracks
+            return availableLibraryTracks
                 .filter { $0.album == album }
                 .filter { keyword.isEmpty || searchField.matches($0, keyword: keyword) }
                 .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -2472,11 +2483,12 @@ struct ContentView: View {
                     modificationChanged = false
                 }
 
-                // サイズまたは更新日時が異なれば変更あり
+                // サイズ・更新日時・署名のいずれかが変われば変更あり。
                 let isChanged =
                     isNew ||
                     track.fileSize != scanned.file.size ||
-                    modificationChanged
+                    modificationChanged ||
+                    track.cloudSign != scanned.file.sign
 
                 // ファイル名を更新
                 track.fileName = scanned.file.name
@@ -2498,17 +2510,9 @@ struct ContentView: View {
                     "差分検出: \(isNew ? "新規" : "変更") / \(scanned.file.name)"
                 )
 
-                // 7. 変更された曲のローカル音源を無効化
-                if let oldLocalFileName = track.localFileName {
-
-                    // 古いファイルを削除
-                    try? store.deleteFile(oldLocalFileName)
-                }
-
-                track.isDownloaded = false
-                track.localFileName = nil
-
-                // 8. メタデータを取得
+                // 7. メタデータを先に取得する。
+                // 取得に失敗した場合は既存のオフライン音源とメタデータを保持し、
+                // 次回同期で再試行できるようクラウド同期情報も更新しない。
                 do {
 
                     let musicURL = try await service.getMusicURL(
@@ -2552,6 +2556,18 @@ struct ContentView: View {
                     // 再生時間
                     track.duration = metadata.duration
 
+                    // メタデータ取得に成功した後でのみ、古いオフライン音源を無効化する。
+                    if let oldLocalFileName = track.localFileName {
+                        do {
+                            try store.deleteFile(oldLocalFileName)
+                            track.isDownloaded = false
+                            track.localFileName = nil
+                        } catch {
+                            // 削除できなかった場合は既存のローカルコピーを保持する。
+                            AppLogger.error("古いオフライン音源の削除に失敗: \(oldLocalFileName) / \(error.localizedDescription)")
+                        }
+                    }
+
                     // クラウドの同期情報を保存
                     track.fileSize = scanned.file.size
                     track.cloudModified = scanned.file.modified
@@ -2561,7 +2577,8 @@ struct ContentView: View {
 
                 } catch {
 
-                    // 失敗した場合は次回の同期で再試行できるようにする
+                    // 失敗した場合は次回の同期で再試行できるようにする。
+                    // 既存のローカル音源・メタデータ・同期情報は保持する。
                     metadataFailures.append(scanned.file.name)
 
                     AppLogger.debug(
@@ -3163,8 +3180,14 @@ struct ContentView: View {
 
     private func loadFiles() async {
 
-        // 起動時の選択前、および手動オフライン中は通信しない。
-        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
+        // 起動時の選択前は何もしない。
+        guard hasSelectedStartupMode else { return }
+
+        // 手動オフライン中は通信せず、現在の階層から保存済み一覧を再構築する。
+        if isOfflineModeManuallySelected {
+            files = makeOfflineFiles()
+            return
+        }
 
         // 初回のネットワーク判定が終わるまでは接続要求を開始しない。
         guard networkMonitor.isWiFiStatusKnown else { return }
@@ -3428,7 +3451,7 @@ struct ContentView: View {
 
     // アーティスト／アルバムに属する全曲をライブラリ全体から取得
     private func tracks(for target: QueueTarget) -> [MusicTrack] {
-        let matchingTracks = musicTracks.filter { track in
+        let matchingTracks = availableLibraryTracks.filter { track in
             switch target.kind {
             case .artist:
                 return track.artist?
@@ -3518,7 +3541,7 @@ struct ContentView: View {
         }
 
         let queuedPaths = Set(queue.map(\.path))
-        var candidates = musicTracks
+        var candidates = availableLibraryTracks
             .filter { condition.trackPaths.contains($0.path) }
             .filter {
                 $0.path != currentTrack?.path
@@ -3663,10 +3686,7 @@ struct ContentView: View {
 
     // シャッフル対象の楽曲をSwiftDataから取得する
     private var availableShuffleTracks: [MusicTrack] {
-        if isOfflineMode {
-            return musicTracks.filter { $0.isDownloaded && $0.localFileName != nil }
-        }
-        return musicTracks
+        availableLibraryTracks
     }
 
     private var shuffleCandidateTracks: [MusicTrack] {
