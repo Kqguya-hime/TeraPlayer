@@ -520,6 +520,22 @@ struct ContentView: View {
                 lastObservedPlaybackTime = nil
             }
 
+            if phase == .active {
+                // 復帰時にAVPlayerの実際の再生位置を読み直し、表示とシーク状態を同期する。
+                let seconds = player.currentTime().seconds
+                let duration = player.currentItem?.duration.seconds ?? 0
+
+                if duration.isFinite && duration > 0 {
+                    playbackDuration = duration
+                } else {
+                    playbackDuration = 0
+                }
+
+                if !isSeeking && seconds.isFinite {
+                    elapsedTime = max(0, seconds)
+                }
+            }
+
             if phase == .active && hasSelectedStartupMode
                 && !isOfflineModeManuallySelected && networkMonitor.isWiFiConnected {
                 AppLogger.debug("アプリ復帰：オンラインモードのため自動同期")
@@ -3165,16 +3181,18 @@ struct ContentView: View {
                     let seconds = time.seconds
                     let duration = player.currentItem?.duration.seconds ?? 0
 
-                    // 再生位置・総再生時間を常に更新する。
-                    // 再生タブの時間表示とシーク操作に必要な状態を維持する。
-                    if duration.isFinite && duration > 0 {
-                        playbackDuration = duration
-                    } else {
-                        playbackDuration = 0
-                    }
+                    // 画面表示用の再生位置・総再生時間は前面表示中だけ更新する。
+                    // バックグラウンドでは履歴計測とNow Playing更新を継続する。
+                    if scenePhase == .active {
+                        if duration.isFinite && duration > 0 {
+                            playbackDuration = duration
+                        } else {
+                            playbackDuration = 0
+                        }
 
-                    if !isSeeking && seconds.isFinite {
-                        elapsedTime = max(0, seconds)
+                        if !isSeeking && seconds.isFinite {
+                            elapsedTime = max(0, seconds)
+                        }
                     }
 
                     // 実際に再生していた時間だけを加算する（バックグラウンドでも継続）
