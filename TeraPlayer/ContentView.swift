@@ -3165,18 +3165,16 @@ struct ContentView: View {
                     let seconds = time.seconds
                     let duration = player.currentItem?.duration.seconds ?? 0
 
-                    // 画面表示用の再生位置・再生時間は前面表示中だけ更新する。
-                    // バックグラウンドでは履歴計測とNow Playing更新を継続する。
-                    if scenePhase == .active {
-                        if duration.isFinite && duration > 0 {
-                            playbackDuration = duration
-                        } else {
-                            playbackDuration = 0
-                        }
+                    // 再生位置・総再生時間を常に更新する。
+                    // 再生タブの時間表示とシーク操作に必要な状態を維持する。
+                    if duration.isFinite && duration > 0 {
+                        playbackDuration = duration
+                    } else {
+                        playbackDuration = 0
+                    }
 
-                        if !isSeeking && seconds.isFinite {
-                            elapsedTime = max(0, seconds)
-                        }
+                    if !isSeeking && seconds.isFinite {
+                        elapsedTime = max(0, seconds)
                     }
 
                     // 実際に再生していた時間だけを加算する（バックグラウンドでも継続）
