@@ -402,8 +402,15 @@ struct ContentView: View {
         "mp3", "m4a", "aac", "wav", "aiff", "flac"
     ]
 
-    // 自動選曲する曲数
-    private let shuffleQueueCount = 10
+    // シャッフル時に自動追加する曲数
+    @AppStorage("shuffleQueueCount") private var shuffleQueueCount = 10
+    private let maximumQueueCount = 20
+    @State private var isQueueEditing = false
+    @State private var selectedQueuePaths: Set<String> = []
+
+    private var remainingQueueCapacity: Int {
+        max(0, maximumQueueCount - (currentTrack == nil ? 0 : 1) - queue.count)
+    }
 
     private enum ShuffleMode: Equatable {
         case off
@@ -1650,20 +1657,37 @@ struct ContentView: View {
                 }
 
                 Section {
-                    HStack(spacing: 20) {
-                        Text("再生キュー（\(queue.count)曲）")
+                    HStack(spacing: 12) {
+                        Text("再生キュー（\(queue.count + (currentTrack == nil ? 0 : 1))/\(maximumQueueCount)曲）")
                             .font(.headline)
-                        Spacer(minLength: 12)
+                        Spacer(minLength: 4)
+                        if isQueueEditing {
+                            Button("削除", role: .destructive) {
+                                deleteSelectedQueueItems()
+                            }
+                            .disabled(selectedQueuePaths.isEmpty)
+                        }
+                        Button(isQueueEditing ? "完了" : "編集") {
+                            isQueueEditing.toggle()
+                            selectedQueuePaths.removeAll()
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .buttonStyle(.borderless)
                         Button("リセット", role: .destructive) {
                             isQueueResetConfirmationPresented = true
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         .buttonStyle(.borderless)
                         .disabled(queue.isEmpty)
+                    }
 
-                        EditButton()
-                            .fixedSize(horizontal: true, vertical: false)
-                            .buttonStyle(.borderless)
+                    if isShuffle || isUnplayedShuffle {
+                        Picker("自動追加数", selection: $shuffleQueueCount) {
+                            ForEach(10...20, id: \.self) { count in
+                                Text("\(count)曲").tag(count)
+                            }
+                        }
+                        .pickerStyle(.menu)
                     }
 
                     if queue.isEmpty {
@@ -1672,23 +1696,43 @@ struct ContentView: View {
                     }
 
                     ForEach(queue) { item in
-                        Button {
-                            moveToFront(item)
-                        } label: {
-                            HStack {
-                                Image(systemName: "music.note")
-                                VStack(alignment: .leading) {
-                                    Text(item.file.name)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(item.source == .manual ? "ユーザー指定" : "自動選曲")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            if isQueueEditing {
+                                Button {
+                                    if selectedQueuePaths.contains(item.path) {
+                                        selectedQueuePaths.remove(item.path)
+                                    } else {
+                                        selectedQueuePaths.insert(item.path)
+                                    }
+                                } label: {
+                                    Image(systemName: selectedQueuePaths.contains(item.path) ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(selectedQueuePaths.contains(item.path) ? .blue : .secondary)
                                 }
-                                Spacer()
-                                Image(systemName: "line.3.horizontal")
-                                    .foregroundStyle(.secondary)
+                                .buttonStyle(.borderless)
                             }
+                            Button {
+                                if !isQueueEditing { moveToFront(item) }
+                            } label: {
+                                HStack {
+                                    Image(systemName: "music.note")
+                                    VStack(alignment: .leading) {
+                                        Text(item.file.name)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(item.source == .manual ? "ユーザー指定" : "自動選曲")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if !isQueueEditing {
+                                        Image(systemName: "line.3.horizontal")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .onMove(perform: moveQueueItems)
@@ -3577,7 +3621,7 @@ struct ContentView: View {
             )
         }
 
-        queue.append(contentsOf: items)
+        queue.append(contentsOf: items.prefix(remainingQueueCapacity))
     }
 
     // 再生中の曲は維持し、次に再生するキューと自動補充条件を解除する
@@ -3599,6 +3643,7 @@ struct ContentView: View {
 
         // すでにキューにある場合は末尾へ移動し、重複を作らない
         queue.removeAll { $0.path == track.path }
+        guard remainingQueueCapacity > 0 else { return }
         queue.append(queueItem(for: track, source: .manual))
     }
 
@@ -3626,6 +3671,7 @@ struct ContentView: View {
             path: path,
             source: .manual
         )
+        if currentTrack != nil && remainingQueueCapacity == 0 { return }
         placeQueueItemAtFront(item)
     }
 
@@ -3648,7 +3694,9 @@ struct ContentView: View {
 
     // 曲をキューの先頭へ配置し、再生中の曲がなければ再生を開始する
     private func placeQueueItemAtFront(_ item: QueueItem) {
-        queue.insert(item, at: 0)
+        if !queue.contains(where: { $0.path == item.path }), remainingQueueCapacity > 0 {
+            queue.insert(item, at: 0)
+        }
 
         guard currentTrack == nil else { return }
 
@@ -3671,6 +3719,14 @@ struct ContentView: View {
             fromOffsets: source,
             toOffset: destination
         )
+    }
+
+    // 選択した複数の曲をキューから削除
+    private func deleteSelectedQueueItems() {
+        let offsets = IndexSet(queue.indices.filter { selectedQueuePaths.contains(queue[$0].path) })
+        deleteQueueItems(at: offsets)
+        selectedQueuePaths.removeAll()
+        isQueueEditing = false
     }
 
     // キューから曲を削除
@@ -3728,7 +3784,7 @@ struct ContentView: View {
     private func fillShuffleQueue() {
         guard isShuffle else { return }
         let automaticCount = queue.filter { $0.source == .shuffle }.count
-        let neededCount = shuffleQueueCount - automaticCount
+        let neededCount = min(shuffleQueueCount - automaticCount, remainingQueueCapacity)
         guard neededCount > 0 else { return }
 
         appendRandomTracks(
@@ -3749,10 +3805,12 @@ struct ContentView: View {
         let excludedPaths = Set(queue.map(\.path)).union(
             currentTrack.map { [$0.path] } ?? []
         )
+        let allowedCount = min(count, remainingQueueCapacity)
+        guard allowedCount > 0 else { return }
         let items = tracks
             .filter { !excludedPaths.contains($0.path) }
             .shuffled()
-            .prefix(count)
+            .prefix(allowedCount)
             .map { queueItem(for: $0, source: source) }
 
         queue.append(contentsOf: items)
@@ -3866,7 +3924,7 @@ struct ContentView: View {
         guard isUnplayedShuffle else { return }
 
         let queuedCount = queue.filter { $0.source == .unplayedShuffle }.count
-        let neededCount = shuffleQueueCount - queuedCount
+        let neededCount = min(shuffleQueueCount - queuedCount, remainingQueueCapacity)
         guard neededCount > 0 else { return }
 
         var unplayedTracks = shuffleCandidateTracks.filter {
@@ -4169,7 +4227,8 @@ struct ContentView: View {
         // 全曲リピートの場合、終了した曲をキュー末尾に戻す
         if isNaturalEnd && repeatMode == .all,
            let track = currentTrack,
-           !queue.contains(where: { $0.path == track.path }) {
+           !queue.contains(where: { $0.path == track.path }),
+           remainingQueueCapacity > 0 {
 
             let repeatedTrack = track
             queue.append(repeatedTrack)
@@ -4197,7 +4256,7 @@ struct ContentView: View {
         let success = await startTrack(nextTrack)
 
         if !success {
-            queue.insert(nextTrack, at: 0)
+            if remainingQueueCapacity > 0 { queue.insert(nextTrack, at: 0) }
             return
         }
 
@@ -4215,7 +4274,7 @@ struct ContentView: View {
         }
 
         // 現在の曲をキューの先頭に戻す
-        if let track = currentTrack {
+        if let track = currentTrack, remainingQueueCapacity > 0 {
             // 元の再生元を保持し、プレイリスト／アーティスト／アルバム由来の曲を通常再生扱いにしない
             queue.insert(track, at: 0)
         }
