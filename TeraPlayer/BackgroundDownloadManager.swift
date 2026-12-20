@@ -210,7 +210,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         configuration.waitsForConnectivity = true
-        configuration.httpMaximumConnectionsPerHost = 1
+        configuration.httpMaximumConnectionsPerHost = 4
 
         session = URLSession(
             configuration: configuration,
