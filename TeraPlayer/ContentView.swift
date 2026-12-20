@@ -4235,8 +4235,9 @@ struct ContentView: View {
             queue.append(repeatedTrack)
         }
 
-        // プレイリスト再生中は、プレイリスト外の自動選曲を行わない
-        if queue.isEmpty && !isPlaylistPlayback {
+        // 自然終了時にキューが空なら、次の曲を選ぶ前に自動補充する。
+        // キュー末尾の曲を再生し始めた直後には補充しない。
+        if isNaturalEnd && queue.isEmpty && !isPlaylistPlayback {
             if activeRefillCondition != nil {
                 refillActiveConditionQueue()
             } else {
@@ -4261,10 +4262,6 @@ struct ContentView: View {
             return
         }
 
-        // 有効なシャッフル方式に応じて、次の曲の再生開始後に補充
-        if activeRefillCondition == nil && queue.isEmpty && !isPlaylistPlayback {
-            fillActiveShuffleQueue()
-        }
     }
 
     // 前の曲を再生
