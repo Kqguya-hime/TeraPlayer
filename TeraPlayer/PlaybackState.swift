@@ -20,53 +20,64 @@ final class PlaybackState {
 @MainActor
 struct PlaybackTimelineView: View {
     @Bindable var playbackState: PlaybackState
+    let isActive: Bool
     let seekPlayback: (Double) -> Void
 
     var body: some View {
-        // TimelineViewで再生タブの表示を毎秒更新する。
-        // AVPlayerの現在位置を直接読むため、復帰後も古い状態値に依存しない。
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let playerTime = playbackState.player.currentTime().seconds
-            let itemDuration = playbackState.player.currentItem?.duration.seconds ?? 0
-            let duration = itemDuration.isFinite && itemDuration > 0
-                ? itemDuration
-                : playbackState.playbackDuration
-            let currentTime = playerTime.isFinite && playerTime >= 0
-                ? playerTime
-                : playbackState.elapsedTime
+        if isActive {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let playerTime = playbackState.player.currentTime().seconds
+                let itemDuration = playbackState.player.currentItem?.duration.seconds ?? 0
+                let duration = itemDuration.isFinite && itemDuration > 0
+                    ? itemDuration
+                    : playbackState.playbackDuration
+                let currentTime = playerTime.isFinite && playerTime >= 0
+                    ? playerTime
+                    : playbackState.elapsedTime
 
-            VStack(spacing: 4) {
-                Slider(
-                    value: Binding(
-                        get: {
-                            playbackState.isSeeking
-                                ? playbackState.elapsedTime
-                                : currentTime
-                        },
-                        set: { playbackState.elapsedTime = $0 }
-                    ),
-                    in: 0...max(duration, 1),
-                    onEditingChanged: { isEditing in
-                        playbackState.isSeeking = isEditing
-                        if !isEditing {
-                            seekPlayback(playbackState.elapsedTime)
-                        }
-                    }
-                )
-                .disabled(duration <= 0)
+                timelineControls(currentTime: currentTime, duration: duration)
+            }
+        } else {
+            // バックグラウンドではTimelineViewを動かさず、最後の表示値を保持する。
+            timelineControls(
+                currentTime: playbackState.elapsedTime,
+                duration: playbackState.playbackDuration
+            )
+        }
+    }
 
-                HStack {
-                    Text(formattedTime(
+    private func timelineControls(currentTime: Double, duration: Double) -> some View {
+        VStack(spacing: 4) {
+            Slider(
+                value: Binding(
+                    get: {
                         playbackState.isSeeking
                             ? playbackState.elapsedTime
                             : currentTime
-                    ))
-                    Spacer()
-                    Text(duration > 0 ? formattedTime(duration) : "--:--")
+                    },
+                    set: { playbackState.elapsedTime = $0 }
+                ),
+                in: 0...max(duration, 1),
+                onEditingChanged: { isEditing in
+                    playbackState.isSeeking = isEditing
+                    if !isEditing {
+                        seekPlayback(playbackState.elapsedTime)
+                    }
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+            )
+            .disabled(duration <= 0)
+
+            HStack {
+                Text(formattedTime(
+                    playbackState.isSeeking
+                        ? playbackState.elapsedTime
+                        : currentTime
+                ))
+                Spacer()
+                Text(duration > 0 ? formattedTime(duration) : "--:--")
             }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
         }
     }
 
