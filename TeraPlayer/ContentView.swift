@@ -2638,6 +2638,14 @@ struct ContentView: View {
 
                 if isNew { newCount += 1 } else { changedCount += 1 }
 
+                // サーバー上で内容が変わった曲の古いオフライン音源は無効化する。
+                // 実ファイル削除はDB保存後に行い、現在再生中ならプレイヤー切替まで保留する。
+                if let oldLocalFileName = track.localFileName {
+                    pendingFileDeletes[scanned.path] = oldLocalFileName
+                    track.isDownloaded = false
+                    track.localFileName = nil
+                }
+
                 do {
                     let musicURL = try await service.getMusicURL(path: scanned.path)
                     let metadata = try await metadataService.readMetadata(from: musicURL)
@@ -2663,12 +2671,6 @@ struct ContentView: View {
                     track.cloudSign = scanned.file.sign
                     metadataRetryPaths.remove(scanned.path)
 
-                    // 旧音源の削除はDB保存後に行う。
-                    if let oldLocalFileName = track.localFileName {
-                        pendingFileDeletes[scanned.path] = oldLocalFileName
-                        track.isDownloaded = false
-                        track.localFileName = nil
-                    }
                 } catch {
                     // 既存情報と同期マーカーは変更せず、次回同期で再試行する。
                     metadataRetryPaths.insert(scanned.path)
@@ -2686,6 +2688,7 @@ struct ContentView: View {
                 }
 
                 let deletedPath = oldTrack.path
+                metadataRetryPaths.remove(deletedPath)
                 let historyDescriptor = FetchDescriptor<PlaybackHistory>(
                     predicate: #Predicate { history in
                         history.trackPath == deletedPath
