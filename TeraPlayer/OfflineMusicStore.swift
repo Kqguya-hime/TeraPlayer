@@ -10,29 +10,41 @@ import Foundation
 final class OfflineMusicStore {
     
     // MARK: - 保存フォルダ
-    
+
+    // 同じインスタンス内では保存先URLを再利用し、毎回のディレクトリ作成を避ける。
+    private var cachedDirectoryURL: URL?
+
     // Application Support内の音楽保存フォルダ
     private func directoryURL() throws -> URL {
-        
+        if let cachedDirectoryURL {
+            return cachedDirectoryURL
+        }
+
         let fileManager = FileManager.default
-        
+
         let applicationSupport = try fileManager.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
         )
-        
+
         let musicDirectory = applicationSupport
             .appendingPathComponent("OfflineMusic", isDirectory: true)
-        
-        // フォルダが存在しなければ作成
+
         try fileManager.createDirectory(
             at: musicDirectory,
             withIntermediateDirectories: true
         )
-        
+
+        cachedDirectoryURL = musicDirectory
         return musicDirectory
+    }
+
+    // 保存先フォルダの内容を一度だけ列挙したい場合に使用する。
+    func existingFileNames() throws -> Set<String> {
+        let directory = try directoryURL()
+        return Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
     }
     
     // MARK: - 保存先URL取得
