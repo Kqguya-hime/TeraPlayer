@@ -2,6 +2,8 @@ import SwiftUI
 import AVFoundation
 import CryptoKit
 import UIKit
+import ImageIO
+import UniformTypeIdentifiers
 
 private enum VisualWallMode: String, CaseIterable, Identifiable {
     case normal = "通常"
@@ -95,10 +97,11 @@ struct VisualWallView: View {
 
                 GeometryReader { geometry in
                     let contentWidth = max(0, geometry.size.width - 16)
+                    let highlighted = highlightedPaths
                     let items = sortedTracks.map {
                         VisualWallItem(
                             track: $0,
-                            isHighlighted: highlightedPaths.contains($0.path)
+                            isHighlighted: highlighted.contains($0.path)
                         )
                     }
                     let rows = makeRows(items: items, width: contentWidth)
@@ -338,7 +341,7 @@ final class ArtworkCache {
             let failedURL = directory.appendingPathComponent(key + ".failed")
 
             if fileManager.fileExists(atPath: imageURL.path),
-               let data = try? Data(contentsOf: imageURL),
+               let data = await readData(from: imageURL),
                let image = UIImage(data: data) {
                 memoryCache.setObject(image, forKey: key as NSString)
                 return image
@@ -387,18 +390,14 @@ final class ArtworkCache {
                 return nil
             }
 
-            guard let sourceImage = UIImage(data: artworkData) else {
+            guard let thumbnailData = await makeThumbnailData(from: artworkData),
+                  let thumbnail = UIImage(data: thumbnailData) else {
                 recentFailures[key] = Date()
                 try? Data().write(to: failedURL, options: .atomic)
                 return nil
             }
 
-            let thumbnail = makeThumbnail(from: sourceImage)
-            guard let thumbnailData = thumbnail.jpegData(compressionQuality: 0.84) else {
-                return thumbnail
-            }
-
-            try thumbnailData.write(to: imageURL, options: .atomic)
+            await writeData(thumbnailData, to: imageURL)
             try? fileManager.removeItem(at: missingURL)
             try? fileManager.removeItem(at: failedURL)
             recentFailures.removeValue(forKey: key)
@@ -468,21 +467,58 @@ final class ArtworkCache {
             .joined()
     }
 
-    private func makeThumbnail(from image: UIImage) -> UIImage {
-        let maximumSide: CGFloat = 420
-        let longestSide = max(image.size.width, image.size.height)
-        guard longestSide > maximumSide else { return image }
+    // ディスクI/Oと画像デコード・縮小・JPEG化をメインスレッドから分離する。
+    private func readData(from url: URL) async -> Data? {
+        await Task.detached(priority: .utility) {
+            try? Data(contentsOf: url)
+        }.value
+    }
 
-        let scale = maximumSide / longestSide
-        let size = CGSize(
-            width: max(1, image.size.width * scale),
-            height: max(1, image.size.height * scale)
-        )
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
+    private func writeData(_ data: Data, to url: URL) async {
+        await Task.detached(priority: .utility) {
+            try? data.write(to: url, options: .atomic)
+        }.value
+    }
 
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
+    private func makeThumbnailData(from data: Data) async -> Data? {
+        await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                return nil
+            }
+
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 420
+            ]
+
+            guard let image = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                options as CFDictionary
+            ) else {
+                return nil
+            }
+
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(
+                output,
+                UTType.jpeg.identifier as CFString,
+                1,
+                nil
+            ) else {
+                return nil
+            }
+
+            CGImageDestinationAddImage(destination, image, [
+                kCGImageDestinationLossyCompressionQuality: 0.84
+            ] as CFDictionary)
+
+            guard CGImageDestinationFinalize(destination) else {
+                return nil
+            }
+
+            return output as Data
+        }.value
     }
 }
