@@ -300,7 +300,10 @@ struct ContentView: View {
     @State private var errorMessage = ""
     @State private var isLoading = false
 
-    // OpenList APIトークン（入力値はKeychainへ保存）
+    // OpenList接続設定
+    @State private var openListServerURLDraft = OpenListConfiguration.defaultBaseURL
+    @State private var openListServerURLStatus = ""
+    @State private var isOpenListConnectionTesting = false
     @State private var openListTokenDraft = ""
     @State private var isOpenListTokenConfigured = false
     @State private var openListTokenStatus = ""
@@ -1874,6 +1877,38 @@ struct ContentView: View {
                 }
 
                 Section("OpenList接続") {
+                    TextField("サーバーアドレス", text: $openListServerURLDraft)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Text("例：https://example.com:5244 または http://192.168.0.9:5244")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Button("サーバーアドレスを保存") {
+                        saveOpenListServerURL()
+                    }
+
+                    Button {
+                        Task { await testOpenListConnection() }
+                    } label: {
+                        if isOpenListConnectionTesting {
+                            ProgressView("接続テスト中...")
+                        } else {
+                            Label("接続テスト", systemImage: "network")
+                        }
+                    }
+                    .disabled(isOpenListConnectionTesting)
+
+                    if !openListServerURLStatus.isEmpty {
+                        Text(openListServerURLStatus)
+                            .font(.footnote)
+                            .foregroundStyle(openListServerURLStatus.contains("成功") ? .green : .secondary)
+                    }
+
+                    Divider()
+
                     LabeledContent(
                         "APIトークン",
                         value: isOpenListTokenConfigured ? "登録済み" : "未登録"
@@ -2048,6 +2083,7 @@ struct ContentView: View {
                 }
             }
             .onAppear {
+                openListServerURLDraft = OpenListConfiguration.baseURL
                 loadOpenListTokenStatus()
             }
         }
@@ -2113,6 +2149,53 @@ struct ContentView: View {
             isOpenListTokenConfigured = false
             openListTokenStatus = "Keychainを読み取れませんでした: \(error.localizedDescription)"
         }
+    }
+
+    private func saveOpenListServerURL() {
+        let trimmed = openListServerURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              components.query == nil,
+              components.fragment == nil,
+              components.path.isEmpty || components.path == "/",
+              components.port == nil || (1...65535).contains(components.port!) else {
+            openListServerURLStatus = "アドレス形式が正しくありません。http:// または https:// から入力してください。"
+            return
+        }
+
+        components.scheme = scheme
+        components.path = ""
+        guard let normalizedURL = components.string else {
+            openListServerURLStatus = "サーバーアドレスを確認してください。"
+            return
+        }
+
+        OpenListConfiguration.saveBaseURL(normalizedURL)
+        openListServerURLDraft = normalizedURL
+        openListServerURLStatus = "サーバーアドレスを保存しました。"
+    }
+
+    private func testOpenListConnection() async {
+        isOpenListConnectionTesting = true
+        openListServerURLStatus = ""
+
+        // 入力欄の内容を先に保存し、そのアドレスでAPIを呼び出す。
+        saveOpenListServerURL()
+        guard openListServerURLStatus == "サーバーアドレスを保存しました。" else {
+            isOpenListConnectionTesting = false
+            return
+        }
+
+        do {
+            let files = try await service.getFiles(path: OpenListConfiguration.rootPath)
+            openListServerURLStatus = "接続成功：/terabox の項目を \(files.count) 件取得しました。"
+        } catch {
+            openListServerURLStatus = "接続失敗：\(error.localizedDescription)"
+        }
+
+        isOpenListConnectionTesting = false
     }
 
     private func saveOpenListToken() {
