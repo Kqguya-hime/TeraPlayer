@@ -27,7 +27,7 @@ final class OpenListUploadService {
         }
     }
 
-    private let baseURL = OpenListConfiguration.baseURL
+    private var baseURL: String { OpenListConfiguration.baseURL }
     private let openListService = OpenListService()
 
     // 専用フォルダがなければ作成する。
