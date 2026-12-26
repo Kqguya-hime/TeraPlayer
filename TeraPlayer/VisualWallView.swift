@@ -317,6 +317,7 @@ final class ArtworkCache {
 
     private let memoryCache = NSCache<NSString, UIImage>()
     private let fileManager = FileManager.default
+    private var cachedCacheDirectory: URL?
     private var recentFailures: [String: Date] = [:]
 
     private let requestTimeout: UInt64 = 5_000_000_000
@@ -447,6 +448,10 @@ final class ArtworkCache {
     }
 
     private func cacheDirectory() throws -> URL {
+        if let cachedCacheDirectory {
+            return cachedCacheDirectory
+        }
+
         let supportURL = try fileManager.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
@@ -458,6 +463,7 @@ final class ArtworkCache {
             at: directory,
             withIntermediateDirectories: true
         )
+        cachedCacheDirectory = directory
         return directory
     }
 
