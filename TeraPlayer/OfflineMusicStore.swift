@@ -37,6 +37,12 @@ final class OfflineMusicStore {
             withIntermediateDirectories: true
         )
 
+        // 再取得可能なオフライン音源は端末バックアップに含めない。
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        var excludedDirectory = musicDirectory
+        try excludedDirectory.setResourceValues(resourceValues)
+
         cachedDirectoryURL = musicDirectory
         return musicDirectory
     }
