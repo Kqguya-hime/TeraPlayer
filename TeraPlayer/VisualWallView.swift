@@ -32,6 +32,7 @@ struct VisualWallView: View {
 
     let tracks: [MusicTrack]
     let isOfflineMode: Bool
+    let isAppActive: Bool
     let onSelect: (MusicTrack) -> Void
 
     @State private var mode: VisualWallMode = .normal
@@ -115,6 +116,7 @@ struct VisualWallView: View {
                                             track: item.track,
                                             size: item.isHighlighted ? largeTileSize : smallTileSize,
                                             allowRemote: !isOfflineMode,
+                                            isAppActive: isAppActive,
                                             remoteURL: {
                                                 try await service.getMusicURL(path: item.track.path)
                                             },
@@ -207,6 +209,7 @@ private struct VisualWallTile: View {
     let track: MusicTrack
     let size: CGFloat
     let allowRemote: Bool
+    let isAppActive: Bool
     let remoteURL: () async throws -> URL
     let onSelect: () -> Void
 
@@ -246,13 +249,19 @@ private struct VisualWallTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(track.title)
-        .task(id: "\(track.path)|\(allowRemote)") {
+        .task(id: "\(track.path)|\(allowRemote)|\(isAppActive)") {
+            guard isAppActive else {
+                isLoading = false
+                return
+            }
             isLoading = true
-            artwork = await ArtworkCache.shared.image(
+            let loadedArtwork = await ArtworkCache.shared.image(
                 for: track,
                 allowRemote: allowRemote,
                 remoteURL: remoteURL
             )
+            guard !Task.isCancelled else { return }
+            artwork = loadedArtwork
             isLoading = false
         }
     }
