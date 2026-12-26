@@ -2654,7 +2654,8 @@ struct ContentView: View {
 
                 let contentChanged = isNew ||
                     track.fileSize != scanned.file.size ||
-                    track.cloudModified != scanned.file.modified
+                    track.cloudModified != scanned.file.modified ||
+                    track.cloudSign != scanned.file.sign
 
                 do {
                     let musicURL = try await service.getMusicURL(path: scanned.path)
@@ -2682,7 +2683,7 @@ struct ContentView: View {
                     metadataRetryPaths.remove(scanned.path)
 
                     // 内容変更を確認できた場合だけ、メタデータ取得成功後に旧音源を無効化。
-                    // signだけの変更は内容変更と断定せず、オフライン音源を保持する。
+                    // signだけが変わった場合も、内容変更として旧オフライン音源を無効化する。
                     if contentChanged, let oldLocalFileName = track.localFileName {
                         pendingFileDeletes["\(scanned.path)\u{001F}\(oldLocalFileName)"] = oldLocalFileName
                         track.isDownloaded = false
