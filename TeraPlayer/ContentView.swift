@@ -2763,6 +2763,8 @@ struct ContentView: View {
                         source: activeTrack.source
                     )
                 } else {
+                    playbackState.itemStatusObservation?.invalidate()
+                    playbackState.itemStatusObservation = nil
                     player.replaceCurrentItem(with: nil)
                     currentTrack = nil
                     elapsedTime = 0
