@@ -2567,9 +2567,9 @@ struct ContentView: View {
         var metadataRetryPaths = Set(
             UserDefaults.standard.stringArray(forKey: metadataRetryKey) ?? []
         )
-        var pendingFileDeletes = Set(
-            UserDefaults.standard.stringArray(forKey: pendingDeleteKey) ?? []
-        )
+        var pendingFileDeletes = UserDefaults.standard.dictionary(
+            forKey: pendingDeleteKey
+        ) as? [String: String] ?? [:]
 
         do {
             // 1. 全フォルダ・全楽曲を取得する。途中失敗時はここでthrowされ、DBには触れない。
@@ -2665,7 +2665,7 @@ struct ContentView: View {
 
                     // 旧音源の削除はDB保存後に行う。
                     if let oldLocalFileName = track.localFileName {
-                        pendingFileDeletes.insert(oldLocalFileName)
+                        pendingFileDeletes[scanned.path] = oldLocalFileName
                         track.isDownloaded = false
                         track.localFileName = nil
                     }
@@ -2682,7 +2682,7 @@ struct ContentView: View {
             // 4. サーバーに存在しなくなった曲をDBから除外する。
             for oldTrack in existingByPath.values {
                 if let localFileName = oldTrack.localFileName {
-                    pendingFileDeletes.insert(localFileName)
+                    pendingFileDeletes[oldTrack.path] = localFileName
                 }
 
                 let deletedPath = oldTrack.path
@@ -2706,30 +2706,21 @@ struct ContentView: View {
             }
 
             // 5. DB保存が成功するまでローカルファイルには触れない。
+            guard networkMonitor.isWiFiStatusKnown,
+                  networkMonitor.isWiFiConnected,
+                  !isOfflineMode else {
+                throw URLError(.networkConnectionLost)
+            }
             try syncContext.save()
 
             UserDefaults.standard.set(
                 Array(metadataRetryPaths),
                 forKey: metadataRetryKey
             )
+            // DB保存後に削除待ち一覧を永続化する。失敗分は次回同期へ引き継ぐ。
+            UserDefaults.standard.set(pendingFileDeletes, forKey: pendingDeleteKey)
 
-            // 6. DB保存後に不要音源を削除する。失敗分は永続化して次回同期で再試行。
-            for localFileName in Array(pendingFileDeletes) {
-                do {
-                    try store.deleteFile(localFileName)
-                    pendingFileDeletes.remove(localFileName)
-                } catch {
-                    AppLogger.error(
-                        "不要なオフライン音源の削除に失敗: \(localFileName) / \(error.localizedDescription)"
-                    )
-                }
-            }
-            UserDefaults.standard.set(
-                Array(pendingFileDeletes),
-                forKey: pendingDeleteKey
-            )
-
-            // 7. 再生キューと再生履歴もサーバー上のパスに合わせる。
+            // 6. 再生キューと再生履歴もサーバー上のパスに合わせる。
             let remoteFilesByPath = Dictionary(
                 uniqueKeysWithValues: scannedFiles.map { ($0.path, $0.file) }
             )
@@ -2742,6 +2733,7 @@ struct ContentView: View {
                 return QueueItem(file: remoteFile, path: item.path, source: item.source)
             }
 
+            // 現在曲が削除されていた場合は、ファイル削除より先にプレイヤー項目を解放する。
             if let activeTrack = currentTrack {
                 if let remoteFile = remoteFilesByPath[activeTrack.path] {
                     currentTrack = QueueItem(
@@ -2750,7 +2742,6 @@ struct ContentView: View {
                         source: activeTrack.source
                     )
                 } else {
-                    // 削除された現在曲だけ再生対象から外す。キュー内の他曲は維持する。
                     player.replaceCurrentItem(with: nil)
                     currentTrack = nil
                     elapsedTime = 0
@@ -2762,6 +2753,9 @@ struct ContentView: View {
                     unsavedHistorySeconds = 0
                 }
             }
+
+            // 現在再生中の曲に対応する旧音源は、プレイヤー項目が置き換わるまで削除を保留する。
+            retryPendingOfflineFileDeletions()
 
             libraryScanStatus =
                 """
@@ -2788,6 +2782,31 @@ struct ContentView: View {
             libraryScanStatus = "同期に失敗しました"
             return false
         }
+    }
+
+    // サーバーから削除・更新された音源のローカル残骸を再試行する。
+    // 現在のAVPlayerItemが参照している曲のファイルは、別の曲へ切り替わるまで保護する。
+    private func retryPendingOfflineFileDeletions(allowingPath: String? = nil) {
+        let key = "pendingOfflineFileDeletionNames"
+        var pending = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        let store = OfflineMusicStore()
+
+        for (path, localFileName) in pending {
+            if path == currentTrack?.path && path != allowingPath {
+                continue
+            }
+
+            do {
+                try store.deleteFile(localFileName)
+                pending.removeValue(forKey: path)
+            } catch {
+                AppLogger.error(
+                    "不要なオフライン音源の削除に失敗: \(localFileName) / \(error.localizedDescription)"
+                )
+            }
+        }
+
+        UserDefaults.standard.set(pending, forKey: key)
     }
 
     // MARK: - バックグラウンドダウンロード完了処理
@@ -4147,6 +4166,7 @@ struct ContentView: View {
             )
 
             currentTrack = item
+            retryPendingOfflineFileDeletions(allowingPath: item.path)
             elapsedTime = 0
             playbackDuration = 0
             isSeeking = false
