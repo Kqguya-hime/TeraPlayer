@@ -2115,6 +2115,7 @@ struct ContentView: View {
         var succeeded = 0
 
         for (index, url) in mp3URLs.enumerated() {
+            guard !isOfflineMode, !Task.isCancelled else { break }
             uploadProgress = "\(index + 1) / \(mp3URLs.count) 曲をアップロード中..."
 
             let hasAccess = url.startAccessingSecurityScopedResource()
@@ -2134,6 +2135,11 @@ struct ContentView: View {
         }
 
         uploadProgress = "\(succeeded) / \(mp3URLs.count) 曲のアップロードが完了しました。"
+
+        if isOfflineMode || Task.isCancelled {
+            uploadProgress = "オフラインへの切り替えによりアップロードを中断しました。"
+            return
+        }
 
         if succeeded > 0 {
             let syncSucceeded = await scanLibrary()
@@ -3412,7 +3418,6 @@ struct ContentView: View {
         BackgroundDownloadManager.shared.cancelAllDownloads()
         networkMonitor.stop()
         isLoading = false
-        isUploadingMP3 = false
         isOfflineMode = true
         files = makeOfflineFiles()
 
