@@ -1108,19 +1108,20 @@ struct ContentView: View {
     }
 
     private var personalizedPlaylistDetailScreen: some View {
-        List {
+        let statistics = personalizedTrackStatistics
+        return List {
             Section {
                 Button {
                     editingPlaylistID = nil
                     playlistNameDraft = "よく聴く曲"
-                    pendingPlaylistTrackPaths = personalizedTrackStatistics.map(\.path)
+                    pendingPlaylistTrackPaths = statistics.map(\.path)
                     isPlaylistEditorPresented = true
                 } label: {
                     Label("自作プレイリストにコピー", systemImage: "doc.on.doc")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(personalizedTrackStatistics.isEmpty)
+                .disabled(statistics.isEmpty)
 
                 Text("全期間の再生履歴をもとに自動更新されます。コピーすると、その時点の曲構成で固定されます。")
                     .font(.footnote)
@@ -1128,12 +1129,12 @@ struct ContentView: View {
             }
 
             Section("ランキング（最大30曲）") {
-                if personalizedTrackStatistics.isEmpty {
+                if statistics.isEmpty {
                     Text("再生履歴がありません")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(personalizedTrackStatistics.indices, id: \.self) { index in
-                        let item = personalizedTrackStatistics[index]
+                    ForEach(statistics.indices, id: \.self) { index in
+                        let item = statistics[index]
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text("\(index + 1). \(item.title)")
@@ -1306,11 +1307,16 @@ struct ContentView: View {
             candidatePaths.removeAll { existingPaths.contains($0) }
         }
 
-        // ライブラリから消えた曲は再生対象に含めない
+        // ライブラリから消えた曲は再生対象に含めない。
+        // オフライン時の実ファイル一覧は一度だけ取得して使い回す。
         let tracksByPath = musicTracksByPath
+        let existingOfflineFiles = isOfflineMode ? offlineFileNames : []
         candidatePaths = candidatePaths.filter { path in
             guard let track = tracksByPath[path] else { return false }
-            return !isOfflineMode || isOfflineTrackAvailable(track)
+            return !isOfflineMode || isOfflineTrackAvailable(
+                track,
+                existingFileNames: existingOfflineFiles
+            )
         }
 
         // 同一プレイリスト内の重複パスも除外
@@ -4190,9 +4196,31 @@ struct ContentView: View {
             // 前の再生セッションを未完了として保存
             finishPlaybackSession(completed: false)
 
-            player.replaceCurrentItem(
-                with: AVPlayerItem(url: musicURL)
-            )
+            let newPlayerItem = AVPlayerItem(url: musicURL)
+            playbackState.itemStatusObservation?.invalidate()
+            let nowPlayingTitle = item.file.name
+            playbackState.itemStatusObservation = newPlayerItem.observe(
+                \.status,
+                options: [.new]
+            ) { [weak playbackState] observedItem, _ in
+                guard observedItem.status == .readyToPlay else { return }
+                let loadedDuration = observedItem.duration.seconds
+                guard loadedDuration.isFinite, loadedDuration > 0 else { return }
+
+                Task { @MainActor [weak playbackState] in
+                    guard let state = playbackState,
+                          state.player.currentItem === observedItem else { return }
+                    state.playbackDuration = loadedDuration
+                    let currentSeconds = state.player.currentTime().seconds
+                    state.nowPlayingManager.update(
+                        title: nowPlayingTitle,
+                        elapsed: currentSeconds.isFinite ? currentSeconds : 0,
+                        duration: loadedDuration,
+                        isPlaying: state.isPlaying
+                    )
+                }
+            }
+            player.replaceCurrentItem(with: newPlayerItem)
 
             currentTrack = item
             retryPendingOfflineFileDeletions(allowingPath: item.path)
@@ -4371,6 +4399,7 @@ struct ContentView: View {
             lastObservedPlaybackTime = nil
             player.play()
             isPlaying = true
+            updateNowPlayingInfo()
 
             return
         }
@@ -4399,6 +4428,7 @@ struct ContentView: View {
         guard !queue.isEmpty else {
             isPlaying = false
             isPlaylistPlayback = false
+            updateNowPlayingInfo()
             return
         }
 
