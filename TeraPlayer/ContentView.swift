@@ -2799,7 +2799,7 @@ struct ContentView: View {
         var pending = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
         let store = OfflineMusicStore()
 
-        for (key, localFileName) in pending {
+        for (key, localFileName) in Array(pending) {
             let path = key.components(separatedBy: "\u{001F}").first ?? key
             if path == currentTrack?.path && path != allowingPath {
                 continue
@@ -2890,6 +2890,11 @@ struct ContentView: View {
 
                 } else {
 
+                    // 同期でサーバー上から削除された曲のダウンロード結果は採用せず、
+                    // 先に保存された一時音源も残さない。
+                    if let localFileName = result.localFileName {
+                        try? OfflineMusicStore().deleteFile(localFileName)
+                    }
                     AppLogger.debug("データベースに対象の曲がありません: \(result.path)")
                 }
 
