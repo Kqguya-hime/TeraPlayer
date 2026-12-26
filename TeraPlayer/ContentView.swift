@@ -503,8 +503,7 @@ struct ContentView: View {
         .onChange(of: networkMonitor.isWiFiConnected) { _, isConnected in
             guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
             if isConnected {
-                AppLogger.debug("Wi-Fi接続を検知：ライブラリ再接続と自動同期を開始")
-                beginOnlineSynchronization()
+                // Wi-Fi復帰だけではライブラリ同期を開始しない。
                 retryInterruptedDownloadsIfNeeded()
             } else if networkMonitor.isWiFiStatusKnown {
                 // オンライン利用中にWi-Fiが切れた場合は保存済みライブラリへ切り替える。
@@ -539,11 +538,6 @@ struct ContentView: View {
                 }
             }
 
-            if phase == .active && hasSelectedStartupMode
-                && !isOfflineModeManuallySelected && networkMonitor.isWiFiConnected {
-                AppLogger.debug("アプリ復帰：オンラインモードのため自動同期")
-                beginOnlineSynchronization()
-            }
         }
         .overlay {
             if !hasSelectedStartupMode {
@@ -610,18 +604,18 @@ struct ContentView: View {
         guard hasSelectedStartupMode,
               !isOfflineModeManuallySelected,
               networkMonitor.isWiFiStatusKnown,
-              networkMonitor.isWiFiConnected else { return }
+              networkMonitor.isWiFiConnected,
+              !isScanningLibrary else { return }
 
         Task {
-            await loadFiles()
-
-            // 接続中にWi-Fiが切れた場合や取得に失敗した場合はスキャンしない。
-            guard networkMonitor.isWiFiStatusKnown,
+            let succeeded = await scanLibrary()
+            guard succeeded,
+                  networkMonitor.isWiFiStatusKnown,
                   networkMonitor.isWiFiConnected,
-                  !isOfflineMode,
-                  !isLoading else { return }
+                  !isOfflineMode else { return }
 
-            await scanLibrary()
+            // 同期成功後にだけ、現在表示中のフォルダを再取得する。
+            await loadFiles()
         }
     }
 
@@ -677,7 +671,7 @@ struct ContentView: View {
                     Spacer(minLength: 4)
 
                     Button {
-                        Task { await loadFiles() }
+                        beginOnlineSynchronization()
                     } label: {
                         Label("更新", systemImage: "arrow.clockwise")
                     }
@@ -1982,7 +1976,7 @@ struct ContentView: View {
                     }
 
                     Button {
-                        Task { await scanLibrary() }
+                        beginOnlineSynchronization()
                     } label: {
                         Label("全曲スキャン・同期", systemImage: "arrow.triangle.2.circlepath")
                     }
@@ -2056,7 +2050,7 @@ struct ContentView: View {
 
                 Section("接続状態") {
                     Button("ライブラリを再読み込み") {
-                        Task { await loadFiles() }
+                        beginOnlineSynchronization()
                     }
                     .disabled(isOfflineModeManuallySelected)
                 }
@@ -2522,262 +2516,240 @@ struct ContentView: View {
 
     // MARK: - 差分ライブラリ同期
 
-    private func scanLibrary() async {
+    private func scanLibrary() async -> Bool {
 
-        guard hasSelectedStartupMode, !isOfflineModeManuallySelected else { return }
-        guard !isOfflineMode else { return }
-        guard !isScanningLibrary else {
-            return
-        }
+        guard hasSelectedStartupMode,
+              !isOfflineModeManuallySelected,
+              !isOfflineMode,
+              !isScanningLibrary,
+              networkMonitor.isWiFiStatusKnown,
+              networkMonitor.isWiFiConnected else { return false }
 
         isScanningLibrary = true
         libraryScanStatus = "クラウドを調査中..."
         errorMessage = ""
 
+        // 同期開始時に再生を停止する。AVPlayerItemと再生位置、キューは保持する。
+        checkpointPlaybackSession()
+        let stoppedTime = player.currentTime().seconds
+        if stoppedTime.isFinite && stoppedTime >= 0 {
+            elapsedTime = stoppedTime
+        }
+        player.pause()
+        isPlaying = false
+        updateNowPlayingInfo()
+
         defer {
             isScanningLibrary = false
+            updateNowPlayingInfo()
         }
 
-        // 同期専用のデータベース操作領域
         let syncContext = ModelContext(modelContext.container)
+        syncContext.autosaveEnabled = false
 
         let store = OfflineMusicStore()
+        let metadataRetryKey = "libraryMetadataRetryPaths"
+        let pendingDeleteKey = "pendingOfflineFileDeletionNames"
+        var metadataRetryPaths = Set(
+            UserDefaults.standard.stringArray(forKey: metadataRetryKey) ?? []
+        )
+        var pendingFileDeletes = Set(
+            UserDefaults.standard.stringArray(forKey: pendingDeleteKey) ?? []
+        )
 
         do {
-
-            // 1. クラウド上の全音楽ファイルを取得
+            // 1. 全フォルダ・全楽曲を取得する。途中失敗時はここでthrowされ、DBには触れない。
             let scannedFiles = try await service.scanMusicFiles(
                 rootPath: OpenListConfiguration.rootPath,
                 musicExtensions: Set(musicExtensions)
             )
 
-            libraryScanStatus =
-                "\(scannedFiles.count)曲の差分を確認中..."
-
-            // 2. データベースの既存データを取得
-            let existingTracks = try syncContext.fetch(
-                FetchDescriptor<MusicTrack>()
-            )
-            let syncPlaylists = try syncContext.fetch(
-                FetchDescriptor<MusicPlaylist>()
-            )
-
-            // /terabox 配下の曲だけを比較対象にする
-            var existingByPath: [String: MusicTrack] = [:]
-
-            for track in existingTracks {
-                if track.path.hasPrefix(OpenListConfiguration.rootPath + "/") {
-                    existingByPath[track.path] = track
-                }
+            guard networkMonitor.isWiFiStatusKnown,
+                  networkMonitor.isWiFiConnected,
+                  !isOfflineMode else {
+                throw URLError(.networkConnectionLost)
             }
 
-            // 3. 同期結果の集計
+            libraryScanStatus = "\(scannedFiles.count)曲の差分を確認中..."
+
+            // 2. 同期対象の既存データを取得する。
+            let existingTracks = try syncContext.fetch(FetchDescriptor<MusicTrack>())
+            let syncPlaylists = try syncContext.fetch(FetchDescriptor<MusicPlaylist>())
+
+            var existingByPath: [String: MusicTrack] = [:]
+            for track in existingTracks where
+                track.path == OpenListConfiguration.rootPath ||
+                track.path.hasPrefix(OpenListConfiguration.rootPath + "/") {
+                existingByPath[track.path] = track
+            }
+
             var newCount = 0
             var changedCount = 0
             var unchangedCount = 0
             var deletedCount = 0
             var metadataFailures: [String] = []
-
             let metadataService = MusicMetadataService()
 
-            // 4. クラウドの各ファイルを確認
+            // 3. 全件照合し、変更された曲だけメタデータを再取得する。
             for scanned in scannedFiles {
-
                 let track: MusicTrack
                 let isNew: Bool
 
-                // 既存データを検索
                 if let existing = existingByPath[scanned.path] {
-
                     track = existing
                     isNew = false
-
                 } else {
-
-                    // 新規ファイルを登録
                     track = MusicTrack(
                         path: scanned.path,
                         fileName: scanned.file.name,
                         fileSize: scanned.file.size
                     )
-
                     syncContext.insert(track)
                     isNew = true
                 }
 
-                // 今回のスキャンで確認した曲を既存一覧から除外
-                existingByPath.removeValue(
-                    forKey: scanned.path
-                )
+                existingByPath.removeValue(forKey: scanned.path)
 
-                // 5. 更新日時を比較
-                let modificationChanged: Bool
-
-                if let oldModified = track.cloudModified,
-                   let newModified = scanned.file.modified {
-
-                    modificationChanged =
-                        oldModified != newModified
-
-                } else if track.cloudModified == nil,
-                          scanned.file.modified != nil {
-
-                    // 旧データに更新日時がない場合
-                    modificationChanged = true
-
-                } else {
-
-                    modificationChanged = false
-                }
-
-                // サイズ・更新日時・署名のいずれかが変われば変更あり。
                 let isChanged =
                     isNew ||
                     track.fileSize != scanned.file.size ||
-                    modificationChanged ||
-                    track.cloudSign != scanned.file.sign
+                    track.cloudModified != scanned.file.modified ||
+                    track.cloudSign != scanned.file.sign ||
+                    metadataRetryPaths.contains(scanned.path)
 
-                // ファイル名を更新
-                track.fileName = scanned.file.name
-
-                // 6. 変更がなければ何もしない
-                if !isChanged {
-
+                guard isChanged else {
                     unchangedCount += 1
                     continue
                 }
 
-                if isNew {
-                    newCount += 1
-                } else {
-                    changedCount += 1
-                }
+                if isNew { newCount += 1 } else { changedCount += 1 }
 
-                AppLogger.debug(
-                    "差分検出: \(isNew ? "新規" : "変更") / \(scanned.file.name)"
-                )
-
-                // 7. メタデータを先に取得する。
-                // 取得に失敗した場合は既存のオフライン音源とメタデータを保持し、
-                // 次回同期で再試行できるようクラウド同期情報も更新しない。
                 do {
+                    let musicURL = try await service.getMusicURL(path: scanned.path)
+                    let metadata = try await metadataService.readMetadata(from: musicURL)
 
-                    let musicURL = try await service.getMusicURL(
-                        path: scanned.path
-                    )
+                    let title = metadata.title?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    track.title = (title?.isEmpty == false)
+                        ? title!
+                        : (scanned.file.name as NSString).deletingPathExtension
 
-                    let metadata = try await metadataService.readMetadata(
-                        from: musicURL
-                    )
-
-                    // タイトル
-                    if let title = metadata.title?
-                        .trimmingCharacters(in: .whitespacesAndNewlines),
-                       !title.isEmpty {
-
-                        track.title = title
-
-                    } else {
-
-                        track.title = (
-                            scanned.file.name as NSString
-                        ).deletingPathExtension
-                    }
-
-                    // アーティスト
                     track.artist = metadata.artist?
                         .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if track.artist?.isEmpty == true { track.artist = nil }
 
-                    if track.artist?.isEmpty == true {
-                        track.artist = nil
-                    }
-
-                    // アルバム
                     track.album = metadata.album?
                         .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if track.album?.isEmpty == true { track.album = nil }
 
-                    if track.album?.isEmpty == true {
-                        track.album = nil
-                    }
-
-                    // 再生時間
                     track.duration = metadata.duration
-
-                    // メタデータ取得に成功した後でのみ、古いオフライン音源を無効化する。
-                    if let oldLocalFileName = track.localFileName {
-                        do {
-                            try store.deleteFile(oldLocalFileName)
-                            track.isDownloaded = false
-                            track.localFileName = nil
-                        } catch {
-                            // 削除できなかった場合は既存のローカルコピーを保持する。
-                            AppLogger.error("古いオフライン音源の削除に失敗: \(oldLocalFileName) / \(error.localizedDescription)")
-                        }
-                    }
-
-                    // クラウドの同期情報を保存
+                    track.fileName = scanned.file.name
                     track.fileSize = scanned.file.size
                     track.cloudModified = scanned.file.modified
                     track.cloudSign = scanned.file.sign
+                    metadataRetryPaths.remove(scanned.path)
 
-                    AppLogger.debug("メタデータ更新: \(track.title)")
-
+                    // 旧音源の削除はDB保存後に行う。
+                    if let oldLocalFileName = track.localFileName {
+                        pendingFileDeletes.insert(oldLocalFileName)
+                        track.isDownloaded = false
+                        track.localFileName = nil
+                    }
                 } catch {
-
-                    // 失敗した場合は次回の同期で再試行できるようにする。
-                    // 既存のローカル音源・メタデータ・同期情報は保持する。
+                    // 既存情報と同期マーカーは変更せず、次回同期で再試行する。
+                    metadataRetryPaths.insert(scanned.path)
                     metadataFailures.append(scanned.file.name)
-
                     AppLogger.debug(
                         "メタデータ取得失敗: \(scanned.file.name) / \(error.localizedDescription)"
                     )
                 }
             }
 
-            // 9. クラウドから削除された曲を処理
-            // ここに残っている曲は、今回のクラウド一覧に存在しなかった曲
+            // 4. サーバーに存在しなくなった曲をDBから除外する。
+            let deletedCurrentPath = currentTrack?.path
             for oldTrack in existingByPath.values {
-
-                // ローカル音源も削除
                 if let localFileName = oldTrack.localFileName {
-                    try? store.deleteFile(localFileName)
+                    pendingFileDeletes.insert(localFileName)
                 }
 
-                // ライブラリから削除された曲の再生統計も削除
                 let deletedPath = oldTrack.path
                 let historyDescriptor = FetchDescriptor<PlaybackHistory>(
                     predicate: #Predicate { history in
                         history.trackPath == deletedPath
                     }
                 )
-
-                if let histories = try? syncContext.fetch(historyDescriptor) {
-                    for history in histories {
-                        syncContext.delete(history)
-                    }
+                let histories = try syncContext.fetch(historyDescriptor)
+                for history in histories {
+                    syncContext.delete(history)
                 }
 
-                // 削除された曲をすべての自作プレイリストから除外
                 for playlist in syncPlaylists where playlist.trackPaths.contains(deletedPath) {
                     playlist.trackPaths.removeAll { $0 == deletedPath }
                     playlist.updatedAt = Date()
-                }
-
-                // 削除対象が現在の再生セッションなら、以後の記録を停止
-                if activePlaybackHistory?.trackPath == deletedPath {
-                    activePlaybackHistory = nil
-                    lastObservedPlaybackTime = nil
-                    unsavedHistorySeconds = 0
                 }
 
                 syncContext.delete(oldTrack)
                 deletedCount += 1
             }
 
-            // 10. データベースに保存
+            // 5. DB保存が成功するまでローカルファイルには触れない。
             try syncContext.save()
 
-            // 11. 結果を表示
+            UserDefaults.standard.set(
+                Array(metadataRetryPaths),
+                forKey: metadataRetryKey
+            )
+
+            // 6. DB保存後に不要音源を削除する。失敗分は永続化して次回同期で再試行。
+            for localFileName in Array(pendingFileDeletes) {
+                do {
+                    try store.deleteFile(localFileName)
+                    pendingFileDeletes.remove(localFileName)
+                } catch {
+                    AppLogger.error(
+                        "不要なオフライン音源の削除に失敗: \(localFileName) / \(error.localizedDescription)"
+                    )
+                }
+            }
+            UserDefaults.standard.set(
+                Array(pendingFileDeletes),
+                forKey: pendingDeleteKey
+            )
+
+            // 7. 再生キューと再生履歴もサーバー上のパスに合わせる。
+            let remoteFilesByPath = Dictionary(
+                uniqueKeysWithValues: scannedFiles.map { ($0.path, $0.file) }
+            )
+            queue = queue.compactMap { item in
+                guard let remoteFile = remoteFilesByPath[item.path] else { return nil }
+                return QueueItem(file: remoteFile, path: item.path, source: item.source)
+            }
+            playHistory = playHistory.compactMap { item in
+                guard let remoteFile = remoteFilesByPath[item.path] else { return nil }
+                return QueueItem(file: remoteFile, path: item.path, source: item.source)
+            }
+
+            if let activeTrack = currentTrack {
+                if let remoteFile = remoteFilesByPath[activeTrack.path] {
+                    currentTrack = QueueItem(
+                        file: remoteFile,
+                        path: activeTrack.path,
+                        source: activeTrack.source
+                    )
+                } else {
+                    // 削除された現在曲だけ再生対象から外す。キュー内の他曲は維持する。
+                    player.replaceCurrentItem(with: nil)
+                    currentTrack = nil
+                    elapsedTime = 0
+                    playbackDuration = 0
+                    isSeeking = false
+                    nowPlayingManager.clear()
+                    activePlaybackHistory = nil
+                    lastObservedPlaybackTime = nil
+                    unsavedHistorySeconds = 0
+                }
+            }
+
             libraryScanStatus =
                 """
                 同期完了
@@ -2796,17 +2768,15 @@ struct ContentView: View {
             AppLogger.debug("メタデータ失敗: \(metadataFailures.count)")
             AppLogger.debug("========================")
 
+            return true
         } catch {
-
-            // スキャン全体が失敗した場合は変更を取り消す
             syncContext.rollback()
-
-            errorMessage =
-                "ライブラリ同期エラー: \(error.localizedDescription)"
-
+            errorMessage = "ライブラリ同期エラー: \(error.localizedDescription)"
             libraryScanStatus = "同期に失敗しました"
+            return false
         }
     }
+
     // MARK: - バックグラウンドダウンロード完了処理
 
     private func configureBackgroundDownloadCallbacks() {
@@ -4073,6 +4043,10 @@ struct ContentView: View {
         _ item: QueueItem,
         recordHistory: Bool = true
     ) async -> Bool {
+
+        guard !isScanningLibrary else {
+            return false
+        }
 
         do {
             errorMessage = ""
