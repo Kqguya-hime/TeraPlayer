@@ -130,8 +130,13 @@ final class OpenListService {
             )
         }
 
-        // contentがnullの場合は空の配列として扱う
-        let content = result.data?.content ?? []
+        // data自体が欠落している応答は、空フォルダと誤認せず失敗として扱う。
+        guard let responseData = result.data else {
+            throw OpenListError.missingFileList
+        }
+
+        // OpenListが正常な空フォルダをcontent:nullで返す場合は空配列として扱う。
+        let content = responseData.content ?? []
         
         AppLogger.debug("OpenList file list received: \(content.count) entries")
 
