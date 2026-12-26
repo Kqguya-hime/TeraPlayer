@@ -2775,9 +2775,10 @@ struct ContentView: View {
             do {
 
                 let targetPath = result.path
-                let descriptor = FetchDescriptor<MusicTrack>(
+                var descriptor = FetchDescriptor<MusicTrack>(
                     predicate: #Predicate { $0.path == targetPath }
                 )
+                descriptor.fetchLimit = 1
 
                 if let track = try syncContext.fetch(descriptor).first,
                    let localFileName = result.localFileName {
