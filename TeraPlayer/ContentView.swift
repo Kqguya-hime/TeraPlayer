@@ -3351,8 +3351,9 @@ struct ContentView: View {
         }
         
         let elapsed = player.currentTime().seconds
-        let duration = player.currentItem?.duration.seconds ?? 0
-        
+        let rawDuration = player.currentItem?.duration.seconds ?? 0
+        let duration = rawDuration.isFinite && rawDuration > 0 ? rawDuration : 0
+
         nowPlayingManager.update(
             title: track.file.name,
             elapsed: elapsed.isFinite ? elapsed : 0,
@@ -4426,6 +4427,7 @@ struct ContentView: View {
 
         // 次の曲がない場合
         guard !queue.isEmpty else {
+            player.pause()
             isPlaying = false
             isPlaylistPlayback = false
             updateNowPlayingInfo()
