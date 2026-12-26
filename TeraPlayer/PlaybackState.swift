@@ -12,6 +12,9 @@ final class PlaybackState {
     @ObservationIgnored
     var timeObserverToken: Any?
 
+    @ObservationIgnored
+    var itemStatusObservation: NSKeyValueObservation?
+
     var elapsedTime: Double = 0
     var playbackDuration: Double = 0
     var isSeeking = false
