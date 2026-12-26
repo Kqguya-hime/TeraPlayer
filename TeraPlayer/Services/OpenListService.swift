@@ -37,6 +37,13 @@ enum OpenListNetworkSession {
             }
         }
     }
+
+    // 一覧・メタデータの短時間要求だけを停止する。音源URL取得は継続できる。
+    static func cancelLibraryRequests() {
+        library.getAllTasks { tasks in
+            tasks.forEach { $0.cancel() }
+        }
+    }
 }
 
 final class OpenListService {
