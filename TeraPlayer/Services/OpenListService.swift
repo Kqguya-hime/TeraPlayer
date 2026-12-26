@@ -28,6 +28,15 @@ enum OpenListNetworkSession {
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }()
+
+    // オフライン切替時に、実行中のOpenList通信をすべて中断する。
+    static func cancelAllRequests() {
+        for session in [shared, library] {
+            session.getAllTasks { tasks in
+                tasks.forEach { $0.cancel() }
+            }
+        }
+    }
 }
 
 final class OpenListService {
