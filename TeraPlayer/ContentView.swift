@@ -2551,6 +2551,7 @@ struct ContentView: View {
         }
         player.pause()
         isPlaying = false
+        lastObservedPlaybackTime = nil
         updateNowPlayingInfo()
 
         defer {
@@ -2641,7 +2642,7 @@ struct ContentView: View {
                 // サーバー上で内容が変わった曲の古いオフライン音源は無効化する。
                 // 実ファイル削除はDB保存後に行い、現在再生中ならプレイヤー切替まで保留する。
                 if let oldLocalFileName = track.localFileName {
-                    pendingFileDeletes[scanned.path] = oldLocalFileName
+                    pendingFileDeletes["\(scanned.path)\u{001F}\(oldLocalFileName)"] = oldLocalFileName
                     track.isDownloaded = false
                     track.localFileName = nil
                 }
@@ -2684,7 +2685,7 @@ struct ContentView: View {
             // 4. サーバーに存在しなくなった曲をDBから除外する。
             for oldTrack in existingByPath.values {
                 if let localFileName = oldTrack.localFileName {
-                    pendingFileDeletes[oldTrack.path] = localFileName
+                    pendingFileDeletes["\(oldTrack.path)\u{001F}\(localFileName)"] = localFileName
                 }
 
                 let deletedPath = oldTrack.path
@@ -2794,14 +2795,15 @@ struct ContentView: View {
         var pending = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
         let store = OfflineMusicStore()
 
-        for (path, localFileName) in pending {
+        for (key, localFileName) in pending {
+            let path = key.components(separatedBy: "\u{001F}").first ?? key
             if path == currentTrack?.path && path != allowingPath {
                 continue
             }
 
             do {
                 try store.deleteFile(localFileName)
-                pending.removeValue(forKey: path)
+                pending.removeValue(forKey: key)
             } catch {
                 AppLogger.error(
                     "不要なオフライン音源の削除に失敗: \(localFileName) / \(error.localizedDescription)"
