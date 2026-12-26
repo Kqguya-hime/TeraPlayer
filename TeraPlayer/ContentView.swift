@@ -3435,8 +3435,10 @@ struct ContentView: View {
             downloadTask?.cancel()
             OpenListNetworkSession.cancelAllRequests()
             BackgroundDownloadManager.shared.cancelAllDownloads()
-            networkMonitor.stop()
         }
+        // オフライン表示中は接続監視を行わない。
+        // 一時的な通信断でのダウンロードはURLSessionのwaitsForConnectivityに任せる。
+        networkMonitor.stop()
         isLoading = false
         isOfflineMode = true
         files = makeOfflineFiles()
