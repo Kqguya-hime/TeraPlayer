@@ -383,13 +383,18 @@ struct ContentView: View {
     }
 
     // オフライン再生可能な曲は、SwiftDataのフラグだけでなく実ファイルも確認する。
-    private func isOfflineTrackAvailable(_ track: MusicTrack) -> Bool {
+    private func isOfflineTrackAvailable(_ track: MusicTrack, existingFileNames: Set<String>) -> Bool {
         guard track.isDownloaded, let localFileName = track.localFileName else { return false }
-        return (try? OfflineMusicStore().fileExists(localFileName)) == true
+        return existingFileNames.contains(localFileName)
+    }
+
+    private var offlineFileNames: Set<String> {
+        (try? OfflineMusicStore().existingFileNames()) ?? []
     }
 
     private var offlineAvailableTracks: [MusicTrack] {
-        musicTracks.filter(isOfflineTrackAvailable)
+        let existingFileNames = offlineFileNames
+        return musicTracks.filter { isOfflineTrackAvailable($0, existingFileNames: existingFileNames) }
     }
 
     private var availableLibraryTracks: [MusicTrack] {
@@ -580,7 +585,7 @@ struct ContentView: View {
                 Button {
                     hasSelectedStartupMode = true
                     isOfflineModeManuallySelected = true
-                    activateOfflineMode()
+                    activateOfflineMode(manualCancellation: true)
                 } label: {
                     Label("オフラインで起動", systemImage: "iphone")
                         .frame(maxWidth: .infinity)
@@ -635,7 +640,7 @@ struct ContentView: View {
 
     private func switchToOfflineModeManually() {
         isOfflineModeManuallySelected = true
-        activateOfflineMode()
+        activateOfflineMode(manualCancellation: true)
     }
 
     private func switchToOnlineModeManually() {
@@ -2641,13 +2646,9 @@ struct ContentView: View {
 
                 if isNew { newCount += 1 } else { changedCount += 1 }
 
-                // サーバー上で内容が変わった曲の古いオフライン音源は無効化する。
-                // 実ファイル削除はDB保存後に行い、現在再生中ならプレイヤー切替まで保留する。
-                if let oldLocalFileName = track.localFileName {
-                    pendingFileDeletes["\(scanned.path)\u{001F}\(oldLocalFileName)"] = oldLocalFileName
-                    track.isDownloaded = false
-                    track.localFileName = nil
-                }
+                let contentChanged = isNew ||
+                    track.fileSize != scanned.file.size ||
+                    track.cloudModified != scanned.file.modified
 
                 do {
                     let musicURL = try await service.getMusicURL(path: scanned.path)
@@ -2673,6 +2674,14 @@ struct ContentView: View {
                     track.cloudModified = scanned.file.modified
                     track.cloudSign = scanned.file.sign
                     metadataRetryPaths.remove(scanned.path)
+
+                    // 内容変更を確認できた場合だけ、メタデータ取得成功後に旧音源を無効化。
+                    // signだけの変更は内容変更と断定せず、オフライン音源を保持する。
+                    if contentChanged, let oldLocalFileName = track.localFileName {
+                        pendingFileDeletes["\(scanned.path)\u{001F}\(oldLocalFileName)"] = oldLocalFileName
+                        track.isDownloaded = false
+                        track.localFileName = nil
+                    }
 
                 } catch {
                     // 既存情報と同期マーカーは変更せず、次回同期で再試行する。
@@ -3410,24 +3419,29 @@ struct ContentView: View {
     }
 
     // Wi-Fi未接続、またはOpenListへの接続失敗時に保存済みライブラリを表示する。
-    private func activateOfflineMode(errorMessage: String? = nil) {
-        // 通信結果を無効化し、実行中の通信・ダウンロードを停止する。
+    private func activateOfflineMode(errorMessage: String? = nil, manualCancellation: Bool = false) {
+        // 一覧取得は停止する。通信障害による一時的なオフライン化では
+        // バックグラウンド音源ダウンロードを維持し、Wi-Fi復帰後の再開を妨げない。
         activeLibraryRequestID = UUID()
-        downloadTask?.cancel()
-        OpenListNetworkSession.cancelAllRequests()
-        BackgroundDownloadManager.shared.cancelAllDownloads()
-        networkMonitor.stop()
+        OpenListNetworkSession.cancelLibraryRequests()
+        if manualCancellation {
+            downloadTask?.cancel()
+            OpenListNetworkSession.cancelAllRequests()
+            BackgroundDownloadManager.shared.cancelAllDownloads()
+            networkMonitor.stop()
+        }
         isLoading = false
         isOfflineMode = true
         files = makeOfflineFiles()
 
         // オンライン中に作られたキューには未ダウンロード曲が含まれる可能性がある。
         // オフラインへ切り替える時点で、実ファイルが存在する曲だけを残す。
+        let existingOfflineFiles = offlineFileNames
         queue = queue.filter { item in
             guard let track = musicTracks.first(where: { $0.path == item.path }) else {
                 return false
             }
-            return isOfflineTrackAvailable(track)
+            return isOfflineTrackAvailable(track, existingFileNames: existingOfflineFiles)
         }
 
         libraryScanStatus = "オフラインモード：保存済み \(offlineSavedTrackCount) 曲"
