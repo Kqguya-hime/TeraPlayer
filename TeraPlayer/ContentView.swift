@@ -645,7 +645,8 @@ struct ContentView: View {
     // MARK: - 画面
 
     private var libraryScreen: some View {
-        NavigationStack {
+        let displayFiles = libraryDisplayFiles
+        return NavigationStack {
             List {
                 HStack(spacing: 8) {
                     if currentPath != OpenListConfiguration.rootPath {
@@ -784,12 +785,12 @@ struct ContentView: View {
                         ProgressView("読み込み中...")
                     }
 
-                    if libraryDisplayFiles.isEmpty {
+                    if displayFiles.isEmpty {
                         Text("表示できる楽曲がありません")
                             .foregroundStyle(.secondary)
                     }
 
-                    ForEach(libraryDisplayFiles) { file in
+                    ForEach(displayFiles) { file in
                         Button {
                             if file.is_dir {
                                 Task { await openFolder(file) }
@@ -2142,7 +2143,10 @@ struct ContentView: View {
     // MARK: - 再生統計
 
     private var statisticsScreen: some View {
-        List {
+        let trackStats = trackStatistics
+        let artistStats = artistStatistics
+
+        return List {
             Section {
                 Picker("集計期間", selection: $statisticsPeriod) {
                     ForEach(StatisticsPeriod.allCases) { period in
@@ -2153,14 +2157,14 @@ struct ContentView: View {
             }
 
             Section("再生回数 TOP 10") {
-                if trackStatistics.isEmpty {
+                if trackStats.isEmpty {
                     ContentUnavailableView(
                         "再生履歴がありません",
                         systemImage: "chart.bar",
                         description: Text("曲を再生すると、ここに統計が表示されます")
                     )
                 } else {
-                    Chart(trackStatistics) { item in
+                    Chart(trackStats) { item in
                         BarMark(
                             x: .value("再生回数", item.playCount),
                             y: .value("楽曲", item.title)
@@ -2168,10 +2172,10 @@ struct ContentView: View {
                         .foregroundStyle(appearanceTheme == "light" ? Color(red: 0.68, green: 0.49, blue: 0.36) : .blue)
                     }
                     .chartXAxisLabel("再生回数")
-                    .frame(height: CGFloat(max(trackStatistics.count * 34, 180)))
+                    .frame(height: CGFloat(max(trackStats.count * 34, 180)))
 
-                    ForEach(trackStatistics.indices, id: \.self) { index in
-                        let item = trackStatistics[index]
+                    ForEach(trackStats.indices, id: \.self) { index in
+                        let item = trackStats[index]
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -2208,12 +2212,12 @@ struct ContentView: View {
             }
 
             Section("アーティスト再生ランキング TOP 10") {
-                if artistStatistics.isEmpty {
+                if artistStats.isEmpty {
                     Text("アーティスト情報のある再生履歴がありません")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(artistStatistics.indices, id: \.self) { index in
-                        let item = artistStatistics[index]
+                    ForEach(artistStats.indices, id: \.self) { index in
+                        let item = artistStats[index]
 
                         HStack {
                             Text("\(index + 1).")
@@ -2770,13 +2774,13 @@ struct ContentView: View {
 
             do {
 
-                let allTracks = try syncContext.fetch(
-                    FetchDescriptor<MusicTrack>()
+                let targetPath = result.path
+                let descriptor = FetchDescriptor<MusicTrack>(
+                    predicate: #Predicate { $0.path == targetPath }
                 )
 
-                if let track = allTracks.first(where: {
-                    $0.path == result.path
-                }), let localFileName = result.localFileName {
+                if let track = try syncContext.fetch(descriptor).first,
+                   let localFileName = result.localFileName {
 
                     track.localFileName = localFileName
                     track.isDownloaded = true
@@ -3033,12 +3037,15 @@ struct ContentView: View {
     // オフライン保存済みの楽曲数。現在開いている階層に関係なく全体を数える。
     private var offlineSavedTrackCount: Int {
         let store = OfflineMusicStore()
+        let existingFiles = (try? store.existingFileNames()) ?? []
 
         return musicTracks.filter { track in
-            track.path.hasPrefix(OpenListConfiguration.rootPath + "/")
-                && track.isDownloaded
-                && track.localFileName != nil
-                && (try? store.fileExists(track.localFileName!)) == true
+            guard track.path.hasPrefix(OpenListConfiguration.rootPath + "/"),
+                  track.isDownloaded,
+                  let localFileName = track.localFileName else {
+                return false
+            }
+            return existingFiles.contains(localFileName)
         }.count
     }
 
@@ -3047,6 +3054,7 @@ struct ContentView: View {
     // フォルダー構造専用のデータを別途保存する必要はない。
     private func makeOfflineFiles() -> [OpenListFile] {
         let store = OfflineMusicStore()
+        let existingFiles = (try? store.existingFileNames()) ?? []
         let prefix = currentPath == OpenListConfiguration.rootPath
             ? OpenListConfiguration.rootPath + "/"
             : currentPath + "/"
@@ -3058,7 +3066,7 @@ struct ContentView: View {
             guard track.path.hasPrefix(OpenListConfiguration.rootPath + "/"),
                   track.isDownloaded,
                   let localFileName = track.localFileName,
-                  (try? store.fileExists(localFileName)) == true,
+                  existingFiles.contains(localFileName),
                   track.path.hasPrefix(prefix) else {
                 continue
             }
