@@ -608,11 +608,23 @@ struct ContentView: View {
               !isScanningLibrary else { return }
 
         Task {
+            let wasOffline = isOfflineMode
+            isOfflineMode = false
             let succeeded = await scanLibrary()
-            guard succeeded,
-                  networkMonitor.isWiFiStatusKnown,
-                  networkMonitor.isWiFiConnected,
-                  !isOfflineMode else { return }
+
+            guard networkMonitor.isWiFiStatusKnown,
+                  networkMonitor.isWiFiConnected else {
+                activateOfflineMode(errorMessage: errorMessage)
+                return
+            }
+
+            guard succeeded else {
+                // 初回起動またはオフラインからの切替失敗時は保存済み表示へ戻す。
+                if wasOffline || files.isEmpty {
+                    activateOfflineMode(errorMessage: errorMessage)
+                }
+                return
+            }
 
             // 同期成功後にだけ、現在表示中のフォルダを再取得する。
             await loadFiles()
@@ -1573,7 +1585,7 @@ struct ContentView: View {
                                         .foregroundStyle(.white)
                                         .clipShape(Circle())
                                 }
-                                .disabled(player.currentItem == nil)
+                                .disabled(player.currentItem == nil || isScanningLibrary)
                                 .accessibilityLabel(isPlaying ? "一時停止" : "再生")
 
                                 Button {
@@ -2128,8 +2140,10 @@ struct ContentView: View {
         uploadProgress = "\(succeeded) / \(mp3URLs.count) 曲のアップロードが完了しました。"
 
         if succeeded > 0 {
-            await scanLibrary()
-            await loadFiles()
+            let syncSucceeded = await scanLibrary()
+            if syncSucceeded {
+                await loadFiles()
+            }
         }
     }
 
@@ -2666,7 +2680,6 @@ struct ContentView: View {
             }
 
             // 4. サーバーに存在しなくなった曲をDBから除外する。
-            let deletedCurrentPath = currentTrack?.path
             for oldTrack in existingByPath.values {
                 if let localFileName = oldTrack.localFileName {
                     pendingFileDeletes.insert(localFileName)
@@ -3198,7 +3211,7 @@ struct ContentView: View {
     private func configureNowPlaying() {
 
         nowPlayingManager.onPlay = {
-            guard player.currentItem != nil else { return }
+            guard !isScanningLibrary, player.currentItem != nil else { return }
 
             player.play()
             isPlaying = true
@@ -4290,6 +4303,8 @@ struct ContentView: View {
     // 次の曲を再生
     private func playNext(isNaturalEnd: Bool = false) async {
 
+        guard !isScanningLibrary else { return }
+
         // 自然終了したセッションは完了として確定
         if isNaturalEnd {
             finishPlaybackSession(completed: true)
@@ -4353,7 +4368,8 @@ struct ContentView: View {
     // 前の曲を再生
     private func playPrevious() {
 
-        guard let previousTrack = playHistory.popLast() else {
+        guard !isScanningLibrary,
+              let previousTrack = playHistory.popLast() else {
             return
         }
 
@@ -4373,6 +4389,8 @@ struct ContentView: View {
 
     // 再生・一時停止
     private func togglePlayback() {
+
+        guard !isScanningLibrary else { return }
 
         if isPlaying {
 
