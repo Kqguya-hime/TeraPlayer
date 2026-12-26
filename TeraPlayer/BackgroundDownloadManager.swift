@@ -86,6 +86,10 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     static let shared = BackgroundDownloadManager()
 
+    // URLSession delegate callbacks and UI-triggered operations can overlap.
+    // Protect shared persisted state and task bookkeeping with a recursive lock.
+    private let stateLock = NSRecursiveLock()
+
     private let sessionIdentifier =
         "com.teraplayer.background-downloads"
 
@@ -114,6 +118,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     // 進捗変更時の通知
     var onProgress: ((BackgroundDownloadProgress) -> Void)? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
         didSet {
             notifyProgress()
         }
@@ -121,12 +128,17 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     // 現在の進捗
     var currentProgress: BackgroundDownloadProgress {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
         persistedState.progress
     }
     
     // 前回のダウンロード対象
     var previousTargets: [BackgroundDownloadTarget] {
-        persistedState.targets
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return persistedState.targets
     }
 
     private override init() {
@@ -212,16 +224,23 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         configuration.waitsForConnectivity = true
         configuration.httpMaximumConnectionsPerHost = 4
 
+        let delegateQueue = OperationQueue()
+        delegateQueue.name = "TeraPlayer.BackgroundDownloadManager"
+        delegateQueue.maxConcurrentOperationCount = 1
+
         session = URLSession(
             configuration: configuration,
             delegate: self,
-            delegateQueue: nil
+            delegateQueue: delegateQueue
         )
     }
 
     // MARK: - セッション復元
 
     func restoreSession() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         if session == nil {
             createSession()
@@ -255,6 +274,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     // MARK: - 新しいダウンロードバッチ
 
     func startBatch(targets: [BackgroundDownloadTarget]) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         // 今回の対象曲を永続保存
         persistedState.targets = targets
@@ -274,6 +296,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     // MARK: - 前回の対象曲を再試行
 
     func startRetryBatch() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         let total = persistedState.targets.count
 
@@ -292,6 +317,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     
     // 既存のContentViewとの一時的な互換用
     func startBatch(total: Int) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         persistedState.progress = BackgroundDownloadProgress(
             total: total,
@@ -310,6 +338,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         path: String,
         fileExtension: String
     ) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 300
@@ -330,6 +361,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     // URL取得に失敗した場合の記録
     func recordPreparationFailure(fileName: String) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         persistedState.progress.completed += 1
         persistedState.progress.failures.append(fileName)
@@ -342,6 +376,12 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     // MARK: - キャンセル
 
     func cancelAllDownloads() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         session.getAllTasks { [weak self] tasks in
 
@@ -372,8 +412,14 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         guard let info = taskInfo(from: downloadTask) else {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
             completedTaskIDs.insert(downloadTask.taskIdentifier)
 
@@ -490,6 +536,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     // MARK: - 結果の永続保存
 
     private func recordResult(_ result: BackgroundDownloadResult) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         persistedState.pendingResults.append(result)
 
@@ -583,6 +632,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     // MARK: - 保留中の結果を再処理
 
     func retryPendingResults() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
 
         guard !isDeliveringPendingResult else {
             return
