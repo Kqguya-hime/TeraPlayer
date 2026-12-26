@@ -215,7 +215,8 @@ final class OpenListService {
 
             // 失敗した場合はエラーをそのまま呼び出し元へ返す
             // 途中で失敗した場合、部分的な一覧は返さない
-            let children = try await getFiles(path: currentPath)
+            // 同期ではOpenList側のディレクトリキャッシュを使わず、最新一覧を取得する。
+            let children = try await getFiles(path: currentPath, refresh: true)
 
             for file in children {
 
