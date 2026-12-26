@@ -631,7 +631,7 @@ struct ContentView: View {
             }
 
             // 同期成功後にだけ、現在表示中のフォルダを再取得する。
-            await loadFiles()
+            await loadFiles(refresh: true)
         }
     }
 
@@ -2146,7 +2146,7 @@ struct ContentView: View {
         if succeeded > 0 {
             let syncSucceeded = await scanLibrary()
             if syncSucceeded {
-                await loadFiles()
+                await loadFiles(refresh: true)
             }
         }
     }
@@ -3350,7 +3350,7 @@ struct ContentView: View {
     }
     // MARK: - ファイル・フォルダ
 
-    private func loadFiles() async {
+    private func loadFiles(refresh: Bool = false) async {
 
         // 起動時の選択前は何もしない。
         guard hasSelectedStartupMode else { return }
@@ -3389,7 +3389,7 @@ struct ContentView: View {
         }
 
         do {
-            let loadedFiles = try await service.getFiles(path: currentPath)
+            let loadedFiles = try await service.getFiles(path: currentPath, refresh: refresh)
 
             // 通信中にWi-Fiが切断された、または新しい要求に置き換わった場合は結果を破棄。
             guard activeLibraryRequestID == requestID,
