@@ -137,7 +137,12 @@ final class OpenListService {
 
         // OpenListが正常な空フォルダをcontent:nullで返す場合は空配列として扱う。
         let content = responseData.content ?? []
-        
+
+        // per_page=0は全件取得。totalと件数が一致しない応答は不完全な一覧として拒否する。
+        if let total = responseData.total, total != content.count {
+            throw OpenListError.missingFileList
+        }
+
         AppLogger.debug("OpenList file list received: \(content.count) entries")
 
         return content
@@ -261,6 +266,7 @@ struct OpenListResponse: Decodable {
 
 struct OpenListData: Decodable {
     let content: [OpenListFile]?
+    let total: Int?
 }
 
 struct OpenListGetResponse: Decodable {
