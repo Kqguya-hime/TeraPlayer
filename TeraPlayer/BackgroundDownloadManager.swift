@@ -331,6 +331,8 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         path: String,
         fileExtension: String
     ) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
 
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 300
@@ -655,10 +657,10 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     // MARK: - タスク情報の復元
 
     private func taskInfo(
-        stateLock.lock()
-        defer { stateLock.unlock() }
         from task: URLSessionTask
     ) -> DownloadTaskInfo? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
 
         guard let description = task.taskDescription,
               let data = Data(base64Encoded: description) else {
