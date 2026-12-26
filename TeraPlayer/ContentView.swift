@@ -272,6 +272,7 @@ struct ContentView: View {
 
     // ライブラリスキャンの状態
     @State private var isScanningLibrary = false
+    @State private var isOnlineSynchronizationStarting = false
     @State private var libraryScanStatus = ""
     
     // 現在表示しているファイル
@@ -605,9 +606,12 @@ struct ContentView: View {
               !isOfflineModeManuallySelected,
               networkMonitor.isWiFiStatusKnown,
               networkMonitor.isWiFiConnected,
-              !isScanningLibrary else { return }
+              !isScanningLibrary,
+              !isOnlineSynchronizationStarting else { return }
 
+        isOnlineSynchronizationStarting = true
         Task {
+            defer { isOnlineSynchronizationStarting = false }
             let wasOffline = isOfflineMode
             isOfflineMode = false
             let succeeded = await scanLibrary()
