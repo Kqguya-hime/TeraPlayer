@@ -1,55 +1,44 @@
-//
-//  NetworkMonitor.swift
-//  TeraPlayer
-//
-//  Created by Kaguya on 2026/11/07.
-//
-
 import Foundation
 import Network
 import Combine
 
 @MainActor
 final class NetworkMonitor: ObservableObject {
-
-    // 初回のネットワーク判定が完了したか
     @Published private(set) var isWiFiStatusKnown = false
-
-    // Wi-Fi接続状態
     @Published private(set) var isWiFiConnected = false
 
-    private let monitor = NWPathMonitor()
-    private let queue = DispatchQueue(
-        label: "TeraPlayer.NetworkMonitor"
-    )
-
+    private var monitor: NWPathMonitor?
+    private let queue = DispatchQueue(label: "TeraPlayer.NetworkMonitor")
     private var isStarted = false
 
-    // MARK: - 監視開始
-
+    // オンラインモードを選択した場合だけ監視を開始する。
     func start() {
-
-        guard !isStarted else {
-            return
-        }
-
+        guard !isStarted else { return }
         isStarted = true
+        isWiFiStatusKnown = false
+        isWiFiConnected = false
 
-        monitor.pathUpdateHandler = { [weak self] path in
-
-            // OpenListは現在LAN内にあるため、Wi-Fiで通信可能な状態を確認する。
-            let connected =
-                path.status == .satisfied &&
-                path.usesInterfaceType(.wifi)
-
-            // メインスレッドで状態を更新する。
+        let newMonitor = NWPathMonitor()
+        monitor = newMonitor
+        newMonitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied && path.usesInterfaceType(.wifi)
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.isStarted else { return }
                 self.isWiFiConnected = connected
                 self.isWiFiStatusKnown = true
             }
         }
+        newMonitor.start(queue: queue)
+    }
 
-        monitor.start(queue: queue)
+    // オフラインモードではNWPathMonitor自体を停止する。
+    func stop() {
+        guard isStarted else { return }
+        isStarted = false
+        monitor?.pathUpdateHandler = nil
+        monitor?.cancel()
+        monitor = nil
+        isWiFiStatusKnown = false
+        isWiFiConnected = false
     }
 }
