@@ -475,7 +475,6 @@ struct ContentView: View {
             playerControls
         }
         .task {
-            networkMonitor.start()
             configureBackgroundDownloadCallbacks()
             configureAudioSession()
             configureNowPlaying()
@@ -564,6 +563,7 @@ struct ContentView: View {
                 Button {
                     hasSelectedStartupMode = true
                     isOfflineModeManuallySelected = false
+                    networkMonitor.start()
                     BackgroundDownloadManager.shared.restoreSession()
                     if networkMonitor.isWiFiStatusKnown {
                         if networkMonitor.isWiFiConnected {
@@ -580,8 +580,6 @@ struct ContentView: View {
                 Button {
                     hasSelectedStartupMode = true
                     isOfflineModeManuallySelected = true
-                    downloadTask?.cancel()
-                    BackgroundDownloadManager.shared.cancelAllDownloads()
                     activateOfflineMode()
                 } label: {
                     Label("オフラインで起動", systemImage: "iphone")
@@ -637,8 +635,6 @@ struct ContentView: View {
 
     private func switchToOfflineModeManually() {
         isOfflineModeManuallySelected = true
-        downloadTask?.cancel()
-        BackgroundDownloadManager.shared.cancelAllDownloads()
         activateOfflineMode()
     }
 
@@ -646,13 +642,8 @@ struct ContentView: View {
         isOfflineModeManuallySelected = false
         hasSelectedStartupMode = true
         libraryScanStatus = "オンライン接続を試行中..."
-        if networkMonitor.isWiFiStatusKnown {
-            if networkMonitor.isWiFiConnected {
-                beginOnlineSynchronization()
-            } else {
-                activateOfflineMode(errorMessage: "Wi-Fiに接続されていません。接続後にオンライン化を再試行します。")
-            }
-        }
+        networkMonitor.start()
+        // NWPathMonitorの初回判定後、既存の状態監視から同期を開始する。
     }
 
     // MARK: - 画面
@@ -872,7 +863,7 @@ struct ContentView: View {
             )
         }
         .fullScreenCover(isPresented: $isVisualWallPresented) {
-            VisualWallView(tracks: currentFolderMusicTracks, isOfflineMode: !canFetchArtworkRemotely) { track in
+            VisualWallView(tracks: currentFolderMusicTracks, isOfflineMode: !canFetchArtworkRemotely, isAppActive: scenePhase == .active) { track in
                 appendFromVisualWall(track)
             }
         }
@@ -3305,8 +3296,7 @@ struct ContentView: View {
 
                     // 実際に再生していた時間だけを加算する（バックグラウンドでも継続）
                     recordPlaybackProgress(at: seconds)
-
-                    updateNowPlayingInfo()
+                    // Now Playingは再生状態・曲変更・シーク時だけ更新する。
                 }
             }
         }
@@ -3414,9 +3404,14 @@ struct ContentView: View {
 
     // Wi-Fi未接続、またはOpenListへの接続失敗時に保存済みライブラリを表示する。
     private func activateOfflineMode(errorMessage: String? = nil) {
-        // 実行中の通信結果を無効化し、再接続後の新しい要求を妨げない。
+        // 通信結果を無効化し、実行中の通信・ダウンロードを停止する。
         activeLibraryRequestID = UUID()
+        downloadTask?.cancel()
+        OpenListNetworkSession.cancelAllRequests()
+        BackgroundDownloadManager.shared.cancelAllDownloads()
+        networkMonitor.stop()
         isLoading = false
+        isUploadingMP3 = false
         isOfflineMode = true
         files = makeOfflineFiles()
 
