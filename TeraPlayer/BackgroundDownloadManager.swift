@@ -103,11 +103,24 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     private var cancelledTaskIDs: Set<Int> = []
 
     // ダウンロード完了時の通知
+    private var completionHandler: ((
+        BackgroundDownloadResult,
+        @escaping (Bool) -> Void
+    ) -> Void)?
+
     var onCompletion: ((
         BackgroundDownloadResult,
         @escaping (Bool) -> Void
     ) -> Void)? {
-        didSet {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return completionHandler
+        }
+        set {
+            stateLock.lock()
+            completionHandler = newValue
+            stateLock.unlock()
             drainPendingResults()
         }
     }
@@ -116,8 +129,18 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     private var isDeliveringPendingResult = false
 
     // 進捗変更時の通知
+    private var progressHandler: ((BackgroundDownloadProgress) -> Void)?
+
     var onProgress: ((BackgroundDownloadProgress) -> Void)? {
-        didSet {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return progressHandler
+        }
+        set {
+            stateLock.lock()
+            progressHandler = newValue
+            stateLock.unlock()
             notifyProgress()
         }
     }
@@ -406,6 +429,12 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     ) {
         stateLock.lock()
         defer { stateLock.unlock() }
+
+        if cancelledTaskIDs.remove(downloadTask.taskIdentifier) != nil {
+            completedTaskIDs.insert(downloadTask.taskIdentifier)
+            AppLogger.debug("キャンセル済みダウンロードの完了通知を破棄: \(downloadTask.taskIdentifier)")
+            return
+        }
 
         guard let info = taskInfo(from: downloadTask) else {
 
