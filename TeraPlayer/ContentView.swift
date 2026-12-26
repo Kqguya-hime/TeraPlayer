@@ -4541,7 +4541,7 @@ struct ContentView: View {
                           : "play.fill")
                         .font(.title2)
                 }
-                .disabled(player.currentItem == nil)
+                .disabled(player.currentItem == nil || isScanningLibrary)
 
                 // 次の曲
                 Button {
