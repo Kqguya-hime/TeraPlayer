@@ -1557,6 +1557,7 @@ struct ContentView: View {
 
                             PlaybackTimelineView(
                                 playbackState: playbackState,
+                                isActive: scenePhase == .active,
                                 seekPlayback: { seekPlayback(to: $0) }
                             )
 
